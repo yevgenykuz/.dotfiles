@@ -50,5 +50,8 @@ I often step away from long-running work. To reach me on my phone, post to my pr
 - If a call is blocked by dir-guard, tell me which folder you need and why, and let me decide
   (`claude-approve add <dir>`). Never try to work around the guard, and never edit its list, the hook or
   the Claude settings files.
+- Before asking me to approve a folder, run `claude-approve check <dir>` (or `claude-approve list`) and only
+  ask for folders that aren't covered yet. Those two are read-only and the only `claude-approve` commands you
+  may run; `add`, `exclude` and `remove` are mine (the guard blocks them for you).
 
 @~/.claude/machine.md

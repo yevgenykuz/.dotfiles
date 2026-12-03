@@ -15,7 +15,8 @@ Rules:
     Google Drive, Dropbox, ...) are always excluded.
   * Built-in allowances that Claude Code itself needs: its per-user temp dir (/tmp/claude-<uid>) and this
     session's project folder under ~/.claude/projects (transcripts, tool output, memory).
-  * The guard, its list, and Claude's user settings are always protected.
+  * The guard, its list, and Claude's user settings are always protected. Claude may run the read-only
+    `claude-approve check|list`; `claude-approve add|exclude|remove` in a Bash command is always denied.
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
@@ -28,6 +29,7 @@ Usage:
 """
 import json
 import os
+import re
 import shlex
 import sys
 
@@ -43,6 +45,8 @@ PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "r
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
 PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
 REDIRECTS = {">", ">>", "<", "&>", ">&", "<<<", "&>>"}
+# claude-approve's list-changing subcommands are the user's alone; anywhere in a command, any path to the script
+APPROVE_CHANGE = re.compile(r"claude-approve[\"']?\s+[\"']?(add|exclude|remove)\b")
 
 
 def real(p, cwd):
@@ -161,9 +165,13 @@ def tool_paths(tool, ti, cwd):
         yield real(base or "/", cwd)
 
 
-def deny(reason):
-    print(f"Blocked by dir-guard: {reason}. Folders must be approved explicitly with `claude-approve add <dir>` "
-          f"(run by the user, not by Claude).", file=sys.stderr)
+def deny(reason, hint=True):
+    msg = f"Blocked by dir-guard: {reason}."
+    if hint:
+        msg += (" Folders must be approved explicitly with `claude-approve add <dir>` (run by the user, not by "
+                "Claude). Before asking for one, check what is already covered: `claude-approve check <dir>` "
+                "or `claude-approve list` (read-only, allowed).")
+    print(msg, file=sys.stderr)
     sys.exit(2)
 
 
@@ -180,6 +188,11 @@ def hook():
         r = verdict(cwd, rules, extra)
         if r:
             deny(f"session folder: {r}")
+        if tool == "Bash" and isinstance(ti.get("command"), str):
+            m = APPROVE_CHANGE.search(ti["command"])
+            if m:
+                deny(f"`claude-approve {m.group(1)}` changes the approved-folders list, which only the user may do; "
+                     f"ask the user to run it (`claude-approve check|list` are fine)", hint=False)
         for p in tool_paths(tool, ti, cwd):
             r = verdict(p, rules, extra)
             if r:

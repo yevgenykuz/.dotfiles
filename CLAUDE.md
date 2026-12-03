@@ -67,7 +67,8 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   `~/.claude/settings.json` by `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`;
   lists unioned, hooks merged by matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`; its Bash checks are
-  heuristic. Keep it dependency-free Python 3.
+  heuristic. It also denies `claude-approve add|exclude|remove` in any Bash command (Claude may run
+  `check`/`list`). Keep it dependency-free Python 3.
 
 - **`scripts/dotfiles-guide`** is the interactive post-install walkthrough (offered at the end of
   `install.sh`). Each step checks state first, so it must stay idempotent and `--status` must never

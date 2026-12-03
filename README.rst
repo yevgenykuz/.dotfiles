@@ -256,15 +256,17 @@ Approved folders
   are always blocked; if iCloud "Desktop & Documents" sync is on, don't approve ``~/Desktop`` / ``~/Documents``
 * exclusions win over approvals; symlinks and ``..`` are resolved, so they can't escape
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
-* Claude can't edit the list, the guard or its settings
+* Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
+  (deny rules + the guard). It may run the read-only ``check`` / ``list``, and is told to before asking you to
+  approve a folder
 
 .. code-block:: bash
 
     claude-approve add [dir]       # approve a folder + subfolders (default: current folder)
     claude-approve exclude <dir>   # carve out a subfolder
     claude-approve remove <dir>
-    claude-approve check [dir]
-    claude-approve list
+    claude-approve check [dir]     # read-only: Claude may run it
+    claude-approve list            # read-only: Claude may run it
 
 | **Limit:** shell commands are checked by best effort, not sandboxed. File tools (Read/Edit/Write/Glob/Grep) are
   always checked.
