@@ -101,9 +101,13 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   `YYYY-MM-DD-TODO.md` file. Preserve the `- [ ]` list format these functions grep for.
 
 - **`.tmux.conf`** uses **TPM** (`~/.tmux/plugins/tpm`); the `run '.../tpm/tpm'` line must
-  stay last. `tmux-continuum` auto-starts the server on boot and restores sessions, which
-  is why `.zshrc` auto-attaches on shell launch. Clipboard bindings shell out to `xclip`
-  (Linux); windows/panes are 1-indexed. `<F12>` toggles all keybindings off for nested/
+  stay last, except for overrides of plugin key bindings (`prefix + c` re-bound after tmux-pain-control, adding
+  the rename prompt). New-window prompts are key bindings, never an `after-new-window` hook: a hook also fires
+  for script-created windows and hangs tmux-resurrect's restore. `tmux-continuum` auto-starts the server on boot
+  and restores sessions, which is why `.zshrc` auto-attaches on shell launch. Clipboard bindings use `pbcopy`/
+  `pbpaste` where they exist (macOS), else `xclip` (Linux); the resurrect window-geometry hooks only act on X11
+  Linux (`$WINDOWID` + xdotool/wmctrl). Keep shell commands in single quotes (tmux expands `$vars` in double
+  quotes when it reads the file). Windows/panes are 1-indexed. `<F12>` toggles all keybindings off for nested/
   remote sessions.
 
 - **`.gitconfig`** (public repo!) holds the *personal* defaults: Gmail identity, personal GPG
