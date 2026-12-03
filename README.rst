@@ -149,6 +149,11 @@ Set per-machine git identity
 | The guide regenerates ``~/.gitconfig.local`` on request; hand edits **below its marker line** are kept, and the
   previous version is saved as ``~/.gitconfig.local.bak-*``.
 | If ``~/.gitconfig.local`` does not exist, git silently uses the public defaults - nothing breaks.
+| **Personal repos always use the personal identity:** for any repo with a remote under
+  ``github.com/yevgenykuz/``, ``.gitconfig`` includes ``git/personal-repos.gitconfig`` last, so it wins over a work
+  identity in ``~/.gitconfig.local``. (GitHub shows a commit under the account that owns its author email, so a
+  work email would show the work account in this repo's history.) The commit and push check below also blocks
+  commits there whose author or committer email isn't the personal one or its GitHub no-reply address.
 | **Commit and push check for public repos:** ``.gitconfig`` registers ``scripts/public-repo-check`` as a
   ``pre-commit`` **and** ``pre-push`` hook for every repo (a double check on purpose: the push check also covers
   commits made with ``--no-verify`` or before a repo went public). For public repos only (private GitHub repos are

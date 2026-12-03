@@ -111,7 +111,10 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   after the defaults. A "sign only in work repos" policy is an `includeIf "gitdir:~/projects/work/"` in
   `~/.gitconfig.local` pointing at the tracked `git/sign-commits.gitconfig` (the old untracked
   `~/projects/work/.gitconfig` is no longer included). Work-repo-only settings go in the untracked
-  `~/.gitconfig.work-repos`, included by the same `includeIf`. dotfiles-guide regenerates
+  `~/.gitconfig.work-repos`, included by the same `includeIf`. Repos with a remote under `github.com/yevgenykuz/`
+  always get the personal identity: `.gitconfig` ends with `includeIf "hasconfig:remote.*.url:..."` blocks for
+  `git/personal-repos.gitconfig` (they must stay after the `~/.gitconfig.local` include), which also sets
+  `public-repo-check.authorEmail` so the hook blocks any other author/committer email. dotfiles-guide regenerates
   `~/.gitconfig.local` but keeps everything below its marker line.
   Never put a work identity, key id, or token into the tracked `.gitconfig`. `.gitconfig` also registers
   `scripts/public-repo-check` as a named, config-based `pre-commit` + `pre-push` hook (not `core.hooksPath`, which would

@@ -10,6 +10,8 @@
 # files. The patterns live in scripts/secret-scan. Findings block the commit / push.
 # Only for public repos: private/internal GitHub repos are skipped (asked via gh); other hosts count as public.
 # At commit time a repo with no remote yet is skipped (the push check covers its first push).
+# Identity: where public-repo-check.authorEmail is set (git/personal-repos.gitconfig sets it for personal repos),
+# commits whose author or committer email isn't one of those values are blocked too, public or private repo.
 #
 #   git commit --no-verify / git push --no-verify     skip the check once
 #   git config hook.public-repo-check.enabled false   turn it off in one repo
@@ -55,6 +57,25 @@ advice() {  # advice <commit|push>
   } >&2
 }
 
+allowed_email() {  # allowed_email <email>: true if no authorEmail is configured, or it is one of them
+  local allowed
+  allowed="$(git config --get-all public-repo-check.authorEmail)" || return 0
+  printf '%s\n' "$allowed" | grep -qixF -- "$1"
+}
+bad_identities() {  # bad_identities <rev-list args...>: "<commit> author|committer <email>" not allowed
+  local h ae ce
+  git log --format='%h %ae %ce' "$@" 2>/dev/null | while read -r h ae ce; do
+    allowed_email "$ae" || echo "  $h  author    $ae"
+    allowed_email "$ce" || echo "  $h  committer $ce"
+  done
+}
+identity_advice() {
+  {
+    echo "Allowed here (public-repo-check.authorEmail): $(git config --get-all public-repo-check.authorEmail | paste -sd' ' -)"
+    echo "Fix: git commit --amend --reset-author (or rebase), after checking: git config --show-origin user.email"
+  } >&2
+}
+
 # --------------------------------------------------------------------------------------------------- main
 if [ "${1:-}" = "--scan" ]; then
   [ -n "${2:-}" ] || { echo "usage: public-repo-check --scan <revs>" >&2; exit 2; }
@@ -64,6 +85,14 @@ if [ "${1:-}" = "--scan" ]; then
 fi
 
 if [ $# -eq 0 ]; then
+  # identity first: applies to private repos too
+  for who in AUTHOR COMMITTER; do
+    email="$(git var "GIT_${who}_IDENT" 2>/dev/null | sed -n 's/.*<\(.*\)>.*/\1/p')"
+    if ! allowed_email "$email"; then
+      echo "public-repo-check: this commit's $(echo "$who" | tr "[:upper:]" "[:lower:]") email ($email) is not allowed in this repo." >&2
+      identity_advice; exit 1
+    fi
+  done
   # pre-commit: the remote this branch pushes to, else origin; no remote at all -> not published yet
   remote="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null | cut -d/ -f1)"
   remote="${remote:-origin}"
@@ -79,14 +108,21 @@ fi
 
 remote="$1" url="$2"
 vis="$(visibility "$url")"
-case "$vis" in private|internal) exit 0 ;; esac
-report=""
+report="" ids=""
 while read -r _ lsha _ rsha; do
   [ "$lsha" = "$ZERO" ] && continue                         # deleting a remote branch publishes nothing
-  if [ "$rsha" = "$ZERO" ]; then out="$("$SCAN" --range "$lsha" --not "--remotes=$remote")"  # new branch
-  else out="$("$SCAN" --range "$rsha..$lsha")"; fi
+  if [ "$rsha" = "$ZERO" ]; then range=("$lsha" --not "--remotes=$remote")   # new branch
+  else range=("$rsha..$lsha"); fi
+  out="$(bad_identities "${range[@]}")"; [ -n "$out" ] && ids="$ids$out"$'\n'
+  case "$vis" in private|internal) continue ;; esac
+  out="$("$SCAN" --range "${range[@]}")"
   [ -n "$out" ] && report="$report$out"$'\n'
 done
+if [ -n "$ids" ]; then
+  echo "public-repo-check: this push to $url has commits with an identity not allowed in this repo:" >&2
+  printf '%s' "$ids" >&2
+  identity_advice; exit 1
+fi
 [ -z "$report" ] && exit 0
 echo "public-repo-check: this push to a ${vis/unknown/possibly public} repo ($url) would publish:" >&2
 printf '%s' "$report" >&2

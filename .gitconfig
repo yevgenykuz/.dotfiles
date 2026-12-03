@@ -65,3 +65,11 @@
 # Everything else uses whichever gh account is active.
 [credential "https://github.com/yevgenykuz/"]
 	username = yevgenykuz
+# Personal repos (remote under github.com/yevgenykuz/) always commit with the personal identity, even on a
+# machine whose per-machine overrides set a work one. Must stay after that [include] above, so it wins.
+[includeIf "hasconfig:remote.*.url:https://github.com/yevgenykuz/**"]
+  path = ~/.dotfiles/git/personal-repos.gitconfig
+[includeIf "hasconfig:remote.*.url:git@github.com:yevgenykuz/**"]
+  path = ~/.dotfiles/git/personal-repos.gitconfig
+[includeIf "hasconfig:remote.*.url:ssh://git@github.com/yevgenykuz/**"]
+  path = ~/.dotfiles/git/personal-repos.gitconfig
