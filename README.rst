@@ -205,7 +205,9 @@ Files
   guard until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
-  windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking)
+  windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking), then how
+  full the context window is. Plans without quota data (Team/Enterprise seats, API keys) show the session's
+  estimated cost instead (list price, not your bill). Runs locally: no API calls, no tokens
 * ``~/.claude/machine.md`` - **created once from a template, not tracked**: per-machine / employer-specific instructions
 * ``~/.claude/settings.machine.json`` - **optional, not tracked**: per-machine overrides (model, extra allows);
   template: ``claude/settings.machine.json.example``
@@ -229,8 +231,9 @@ Baseline settings
   To always allow one on a machine, add it to ``permissions.allow`` in ``~/.claude/settings.machine.json``.
 * The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
 * Slack alert when a session waits for a permission or an answer (``Notification`` hooks).
-* Status line with subscription quota (5-hour and weekly windows); no feedback surveys or feedback drafts;
-  no background memory consolidation (``autoDreamEnabled: false``), so an idle session uses no quota for it.
+* Status line with subscription quota (5-hour and weekly windows) and context usage; no feedback surveys or
+  feedback drafts; no background memory consolidation (``autoDreamEnabled: false``), so an idle session uses no
+  quota for it.
 
 Slack alerts
 ------------

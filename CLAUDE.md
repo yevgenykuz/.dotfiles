@@ -62,7 +62,7 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   Don't replace these with direct installs.
 
 - **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
-  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota status line) are symlinked, `hooks/dir-guard.py` is *copied* (so editing it here
+  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota + context status line) are symlinked, `hooks/dir-guard.py` is *copied* (so editing it here
   doesn't change the live guard until `--claude-only` runs), `settings.base.json` is merged into
   `~/.claude/settings.json` by `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`;
   lists unioned, hooks merged by matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
