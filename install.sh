@@ -1,17 +1,143 @@
 #!/usr/bin/env bash
 
-# Use this script to automate initial environment setup.
+# ~/.dotfiles/install.sh - tracked. The entry point for setting up a machine (see README.rst).
+# What it is for: everything that can run unattended (apart from sudo prompts): packages (brew / apt),
+# shell + prompt, symlinks of the dotfiles into $HOME, Java/Go/Node, vim/tmux plugins, Claude Code and its
+# baseline config. It ends by offering the guided setup (scripts/dotfiles-guide), which handles the
+# interactive parts and writes the machine's untracked files (identity, secrets, approvals).
+# Structure: a library of functions, then a branch per OS (macOS / Linux full or minimal / WSL) calling an
+# ordered subset - a new step must be added to every branch that needs it. Idempotent: safe to re-run.
+#   bash install.sh                 full run
+#   bash install.sh --claude-only   only re-apply the Claude Code config (after editing ~/.dotfiles/claude/)
+#   bash install.sh --guide         only the guided setup
 # Supports MacOS, Ubuntu flavored Linux, and WSL.
 
 # https://vaneyckt.io/posts/safer_bash_scripts_with_set_euxo_pipefail/
 set -ueE -o pipefail
 #set -euxo pipefail # uncomment for debugging
 
-# Check if SSH key was created
-function check_ssh_key() {
-  if [[ ! -f $HOME/.ssh/id_rsa || ! -f $HOME/.ssh/id_rsa.pub ]]; then
-    echo "$BASH_SOURCE: Please put your ssh keys at ~/.ssh and retry" >&2
-    exit 1
+# ---- Downloads: HTTPS only, fail on HTTP errors, always to a file first (never curl | sh: a cut-off download
+# would run half a script), and verified wherever the vendor publishes a way to (checksum, signing key, Apple
+# signature). A failed check skips that install with a message instead of stopping the whole run.
+GH_CLI_KEY_FPR="2C6106201985B60E6C7AC87323F3D4EA75716059"   # GitHub CLI apt repo key (cli.github.com)
+AWS_PKG_TEAM="94KV3E626L"                                    # Apple Developer ID team signing AWSCLIV2.pkg
+DOCKER_APP_AUTHORITY="Developer ID Application: Docker Inc (9BNSXJN65R)"  # signs Docker.app (team ID)
+NVM_VERSION="v0.40.5"
+NVM_INSTALL_SHA256="582070e4c44452c1d8d68e16fc786c2216ecba6bc6bf18dc280a03fdba6ed1a9"  # update with NVM_VERSION
+
+function fetch() {  # fetch <url> <file>
+  curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+}
+function run_fetched() {  # run_fetched <url> <shell> [args...]: download completely, then run it
+  local url="$1" shell="$2" f rc=0
+  shift 2
+  f="$(mktemp)"
+  { fetch "$url" "$f" && "$shell" "$f" "$@"; } || rc=$?
+  rm -f "$f"
+  return $rc
+}
+function verify_sha256() {  # verify_sha256 <file> <expected>
+  local got
+  if command -v sha256sum &>/dev/null; then got="$(sha256sum "$1" | cut -d' ' -f1)"
+  else got="$(shasum -a 256 "$1" | cut -d' ' -f1)"; fi
+  [ -n "$2" ] && [ "$got" = "$2" ] && return 0
+  echo " CHECKSUM MISMATCH for $(basename "$1"): expected ${2:-<none published>}, got $got - not installing it"
+  return 1
+}
+function pkg_verified() {  # pkg_verified <pkg> <team id>: notarized by Apple and signed by that developer
+  local out
+  out="$(pkgutil --check-signature "$1" 2>/dev/null)" || true
+  [[ "$out" == *"Notarization: trusted"* && "$out" == *"($2)"* ]] && return 0
+  echo " $(basename "$1") is not notarized and signed by developer team $2 - not installing it"
+  return 1
+}
+function app_verified() {  # app_verified <app> <authority>: intact signature, Gatekeeper OK, signed by that developer
+  codesign --verify --deep --strict "$1" 2>/dev/null \
+    && spctl --assess --type execute "$1" 2>/dev/null \
+    && codesign -dv --verbose=2 "$1" 2>&1 | grep -q "^Authority=$2" && return 0
+  echo " $1 failed its signature check (expected: $2) - not installing it"
+  return 1
+}
+
+# Install GitHub CLI on Debian/Ubuntu from GitHub's official apt repo (distro packages lag far behind):
+function install_gh_linux() {
+  command -v gh &>/dev/null && return 0
+  echo "-----> Install GitHub CLI (gh)"
+  local keyring=/etc/apt/keyrings/githubcli-archive-keyring.gpg tmp fpr
+  tmp="$(mktemp)"
+  fetch https://cli.github.com/packages/githubcli-archive-keyring.gpg "$tmp" || { rm -f "$tmp"; echo " Failed to download the gh apt key"; return 0; }
+  # apt trusts this key for every gh package, so it must be GitHub CLI's own key (primary key fingerprint)
+  fpr="$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '$1 == "pub" {p = 1; next} p && $1 == "fpr" {print $10; exit}')" || true
+  if [ "$fpr" != "$GH_CLI_KEY_FPR" ]; then
+    rm -f "$tmp"; echo " gh apt key has fingerprint '${fpr:-none}', expected $GH_CLI_KEY_FPR - not installing gh"; return 0
+  fi
+  sudo mkdir -p -m 755 /etc/apt/keyrings
+  sudo install -m 644 "$tmp" "$keyring"
+  rm -f "$tmp"
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=${keyring}] https://cli.github.com/packages stable main" \
+| sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+  sudo apt-get update
+  sudo apt-get install -y gh
+}
+
+# GitHub auth: HTTPS + gh credential helper (wired in .gitconfig), no SSH keys.
+# Non-interactive part only; the `gh auth login` itself is done by the guided setup (scripts/dotfiles-guide).
+function setup_github_auth() {
+  echo "-----> Configure GitHub over HTTPS (no SSH keys)"
+  if command -v gh &>/dev/null; then
+    gh config set --host github.com git_protocol https || true
+  fi
+  # The dotfiles repo itself should use HTTPS too (older clones used SSH):
+  git -C "$HOME/.dotfiles" remote set-url origin https://github.com/yevgenykuz/.dotfiles.git || true
+}
+
+# Install Claude Code with the official native installer (self-updating, installs to ~/.local/bin):
+function install_claude_code() {
+  echo "-----> Install Claude Code"
+  if command -v claude &>/dev/null || [ -x "$HOME/.local/bin/claude" ]; then
+    echo "Claude Code already installed, skipping (it updates itself)"
+    return 0
+  fi
+  # no published checksum for the installer script (it checks the binary it downloads): HTTPS, complete download
+  run_fetched https://claude.ai/install.sh bash \
+    || echo " Failed to install Claude Code. See https://code.claude.com/docs/en/setup"
+}
+
+# Claude Code baseline config from ~/.dotfiles/claude (see README.rst, "Claude Code"):
+#   symlinks: global CLAUDE.md, Slack notify script | copy: folder guard hook (so editing the repo copy
+#   doesn't change the live guard until this runs again) | merge: settings.json | templates: machine.md
+# Never touches the per-machine secrets/state: slack_webhook, approved-dirs, settings.machine.json.
+function install_claude_config() {
+  echo "-----> Configure Claude Code (instructions, settings baseline, Slack alerts, folder guard)"
+  local src="$HOME/.dotfiles/claude" dest="$HOME/.claude" f target
+  mkdir -p "$dest/hooks" "$HOME/.config/claude-alerts"
+  chmod 700 "$HOME/.config/claude-alerts"
+  for f in "CLAUDE.md:$dest/CLAUDE.md" "alerts/notify.sh:$HOME/.config/claude-alerts/notify.sh" \
+      "statusline.sh:$dest/statusline.sh"; do
+    target="${f#*:}"
+    if [ -e "$target" ] && [ ! -L "$target" ]; then
+      mv -f "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"
+      echo "Backed up existing $target"
+    fi
+    ln -sfn "$src/${f%%:*}" "$target"
+  done
+  install -m 755 "$src/hooks/dir-guard.py" "$dest/hooks/dir-guard.py"
+  [ -f "$dest/machine.md" ] || install -m 644 "$src/machine.md.example" "$dest/machine.md"
+  python3 "$src/merge-settings.py" --base "$src/settings.base.json" \
+    --machine "$dest/settings.machine.json" --target "$dest/settings.json"
+  [ -s "$dest/approved-dirs" ] || echo " NOTE: no approved folders yet - Claude can't use any tool until you \
+run the guided setup (dotfiles-guide) or: claude-approve add <dir>"
+}
+
+# Offer the interactive post-install walkthrough (re-runnable any time with `dotfiles-guide`):
+function offer_guided_setup() {
+  local answer=""
+  echo
+  if [ -t 0 ] && read -r -p "Run the guided setup now (GPG, git identity, GitHub, Claude Code, Slack)? [Y/n] " answer \
+      && [[ ! "${answer:-y}" =~ ^[Nn] ]]; then
+    bash "$HOME/.dotfiles/scripts/dotfiles-guide" || true
+  else
+    echo "Run the guided setup any time with: dotfiles-guide   (or bash ~/.dotfiles/scripts/dotfiles-guide)"
   fi
 }
 
@@ -148,13 +274,17 @@ Then, run the install.sh script again" && return 1)
 # Install MacOS packages:
 function install_macos_packages() {
   echo "-----> Install MacOS packages with brew"
+  # One unavailable name makes `brew install` fail for the whole list, so keep these current. Removed in 2026:
+  # bumpversion (-> bump-my-version), tldr (-> tlrc), ec2-ami-tools; casks rar and deluge are disabled by
+  # Homebrew (fail Gatekeeper; keka opens rar files).
   local formulae=(
-    python virtualenv virtualenvwrapper poetry black bumpversion pipx
+    python virtualenv virtualenvwrapper poetry black bump-my-version pipx
     go go-task
     curl wget
     gpg pinentry-mac
+    pam-reattach
     git svn zsh bash
-    nano tldr
+    nano tlrc
     zip unzip gzip pigz bzip2 p7zip gnu-tar gnu-sed
     pandoc docutils
     make cmake
@@ -167,7 +297,7 @@ function install_macos_packages() {
     dos2unix jq yq tidy-html5
     ascii screenfetch
     tmux parallel thefuck telnet shellcheck
-    ec2-ami-tools kubelogin
+    kubelogin
     fd bat fzf ripgrep
     kubernetes-cli kubectx helm k3d k9s eksctl
     gh git-lfs git-remote-codecommit circleci
@@ -177,10 +307,10 @@ function install_macos_packages() {
 
   local casks=(
     font-sauce-code-pro-nerd-font font-jetbrains-mono-nerd-font
-    rar keka kekaexternalhelper
+    keka kekaexternalhelper
     iterm2
     macvim textmate syntax-highlight
-    vlc gimp deluge
+    vlc gimp
     drawio
     zoom
     camunda-modeler
@@ -214,7 +344,8 @@ function install_macos_non_brew() {
   # AWS CLI v2 (official .pkg installer). The .pkg installs over an existing
   # install, so running it unconditionally upgrades in place to the latest.
   echo "Installing/updating AWS CLI"
-  curl -fsSL "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "${tmp}/AWSCLIV2.pkg" \
+  fetch "https://awscli.amazonaws.com/AWSCLIV2.pkg" "${tmp}/AWSCLIV2.pkg" \
+    && pkg_verified "${tmp}/AWSCLIV2.pkg" "$AWS_PKG_TEAM" \
     && sudo installer -pkg "${tmp}/AWSCLIV2.pkg" -target / \
     || echo " Failed to install AWS CLI. Install it manually from https://aws.amazon.com/cli/"
 
@@ -224,11 +355,16 @@ function install_macos_non_brew() {
     echo "Installing Docker Desktop"
     local docker_arch="amd64"
     [[ "$(uname -m)" == "arm64" ]] && docker_arch="arm64"
-    if curl -fsSL "https://desktop.docker.com/mac/main/${docker_arch}/Docker.dmg" -o "${tmp}/Docker.dmg"; then
-      sudo hdiutil attach "${tmp}/Docker.dmg" \
-        && sudo /Volumes/Docker/Docker.app/Contents/MacOS/install \
-        && sudo hdiutil detach /Volumes/Docker \
-        || echo " Failed to install Docker Desktop. Install it manually from https://www.docker.com/products/docker-desktop/"
+    if fetch "https://desktop.docker.com/mac/main/${docker_arch}/Docker.dmg" "${tmp}/Docker.dmg"; then
+      # verify the app inside the image before running its installer as root
+      if sudo hdiutil attach -nobrowse "${tmp}/Docker.dmg" >/dev/null; then
+        app_verified /Volumes/Docker/Docker.app "$DOCKER_APP_AUTHORITY" \
+          && sudo /Volumes/Docker/Docker.app/Contents/MacOS/install \
+          || echo " Failed to install Docker Desktop. Install it manually from https://www.docker.com/products/docker-desktop/"
+        sudo hdiutil detach /Volumes/Docker >/dev/null || true
+      else
+        echo " Failed to open the Docker Desktop image. Install it manually from https://www.docker.com/products/docker-desktop/"
+      fi
     else
       echo " Failed to download Docker Desktop. Install it manually from https://www.docker.com/products/docker-desktop/"
     fi
@@ -264,7 +400,7 @@ function install_applets_and_extensions() {
   pushd ${HOME}/.local/share/cinnamon/applets
   for i in "${applets[@]}"
   do
-    [ ! -d "$i" ] && wget "https://cinnamon-spices.linuxmint.com/files/applets/$i.zip" && \
+    [ ! -d "$i" ] && wget --https-only "https://cinnamon-spices.linuxmint.com/files/applets/$i.zip" && \
 unzip -q "$i.zip" && rm -f "$i.zip" || true
   done
   popd
@@ -272,7 +408,7 @@ unzip -q "$i.zip" && rm -f "$i.zip" || true
   pushd ${HOME}/.local/share/cinnamon/extensions
   for i in "${extensions[@]}"
   do
-    [ ! -d "$i" ] && wget "https://cinnamon-spices.linuxmint.com/files/extensions/$i.zip" && \
+    [ ! -d "$i" ] && wget --https-only "https://cinnamon-spices.linuxmint.com/files/extensions/$i.zip" && \
 unzip -q "$i.zip" && rm -f "$i.zip" || true
   done
   popd
@@ -317,7 +453,14 @@ function install_go() {
   ! command -v go &>/dev/null || [[ "$(go version)" != *"$version"* ]] || return 0
   echo "-----> Install Golang $version"
   dwfile="go${version}.linux-amd64.tar.gz"
-  curl -O "https://storage.googleapis.com/golang/${dwfile}"
+  # checksum from go.dev's release list, checked before the old install is removed
+  local want
+  want="$(curl --proto '=https' --tlsv1.2 -fsSL 'https://go.dev/dl/?mode=json&include=all' | python3 -c \
+    "import json,sys; f=sys.argv[1]; print(next((x['sha256'] for r in json.load(sys.stdin) for x in r['files'] if x['filename']==f), ''))" \
+    "$dwfile")" || want=""
+  if ! { fetch "https://go.dev/dl/${dwfile}" "$dwfile" && verify_sha256 "$dwfile" "$want"; }; then
+    rm -f "$dwfile"; echo " Failed to install Go $version"; return 0
+  fi
   sudo rm -rf /usr/local/go
   sudo tar -C /usr/local -xzf $dwfile
   rm $dwfile
@@ -328,7 +471,7 @@ function copy_custom_fonts() {
   echo "-----> Copy custom fonts"
   # Get shell font
   mkdir -p $HOME/.local/share/fonts
-  curl -fLo "$HOME/.local/share/fonts/Sauce Code Pro Nerd Font Complete.ttf" \
+  curl --proto '=https' --tlsv1.2 -fLo "$HOME/.local/share/fonts/Sauce Code Pro Nerd Font Complete.ttf" \
 https://github.com/ryanoasis/nerd-fonts/blob/master/patched-fonts/SourceCodePro/Regular/complete\
 /Sauce%20Code%20Pro%20Nerd%20Font%20Complete.ttf?raw=true
   yes | cp -fa $HOME/.dotfiles/.local/share/fonts/. $HOME/.local/share/fonts && echo "Done"
@@ -339,9 +482,9 @@ https://github.com/ryanoasis/nerd-fonts/blob/master/patched-fonts/SourceCodePro/
 function beautify_shell() {
   echo "-----> Beautify shell"
   # Install oh-my-zsh
+  # no published checksum (tracks master): HTTPS, complete download before it runs
   [ ! -d "$HOME/.oh-my-zsh" ] && \
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
-"" --unattended || true
+run_fetched https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh sh --unattended || true
   # Install Zsh syntax highlighting
   rm -rf $HOME/.oh-my-zsh/plugins/zsh-syntax-highlighting 2>/dev/null || true
   git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git \
@@ -389,7 +532,13 @@ ${src2dest[$key]}"
 function install_nvm_npm_yarn() {
   local node_version=24
   ! command -v node &>/dev/null || [[ "$(node -v)" != *"$node_version"* ]] || return 0
-  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/install.sh | bash
+  local f; f="$(mktemp)"
+  # pinned version + checksum: when bumping NVM_VERSION (top of file), update NVM_INSTALL_SHA256 with it
+  if ! { fetch "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh" "$f" \
+      && verify_sha256 "$f" "$NVM_INSTALL_SHA256" && bash "$f"; }; then
+    rm -f "$f"; echo " Failed to install nvm ${NVM_VERSION}"; return 0
+  fi
+  rm -f "$f"
   source ~/.nvm/nvm.sh
   nvm install ${node_version}
   nvm alias default
@@ -442,15 +591,25 @@ fi
 
 umask g-w,o-w
 
+# Partial runs: re-apply only the Claude Code config, or only the guided setup.
+case "${1:-}" in
+  --claude-only) install_claude_config; exit 0 ;;
+  --guide) bash "$HOME/.dotfiles/scripts/dotfiles-guide"; exit $? ;;
+  "") ;;
+  *) echo "Usage: $0 [--claude-only | --guide]" >&2; exit 1 ;;
+esac
+
 if [[ "$(uname -s)" == *[Dd]arwin* ]] 2>/dev/null; then # Check if Darwin (MacOS)
   echo "MacOS detected"
-  check_ssh_key
   install_macos_packages
   install_macos_non_brew
   install_java
   beautify_shell
   create_links
+  setup_github_auth
   install_nvm_npm_yarn
+  install_claude_code
+  install_claude_config
   create_vim_undo_dir
   install_vim_plugins
   install_tmux_plugins
@@ -469,7 +628,6 @@ elif [[ "$(uname -s)" == *[Ll]inux* ]] 2>/dev/null; then # Check if Linux
     case $opt in
       "Full installation, visual aspects like applets and themes, i/o drivers, cinnamon configuration")
         echo "Full installation"
-        check_ssh_key
         accept_ms_eula
         install_packages
         remove_packages
@@ -481,8 +639,12 @@ elif [[ "$(uname -s)" == *[Ll]inux* ]] 2>/dev/null; then # Check if Linux
         copy_custom_fonts
         beautify_shell
         change_shell
+        install_gh_linux
         create_links
+        setup_github_auth
         install_nvm_npm_yarn
+        install_claude_code
+        install_claude_config
         create_vim_undo_dir
         install_vim_plugins
         install_tmux_plugins
@@ -500,9 +662,12 @@ elif [[ "$(uname -s)" == *[Ll]inux* ]] 2>/dev/null; then # Check if Linux
         change_shell
         create_links
         install_nvm_npm_yarn
+        install_claude_code
+        install_claude_config
         create_vim_undo_dir
         install_vim_plugins
         install_tmux_plugins
+        setup_github_auth
         generate_locale
         break
         ;;
@@ -523,10 +688,14 @@ else # Assume WSL
   change_shell
   create_links
   install_nvm_npm_yarn
+  install_claude_code
+  install_claude_config
   create_vim_undo_dir
   install_vim_plugins
   install_tmux_plugins
+  setup_github_auth
 fi
 
+offer_guided_setup
 echo "Success"
 echo "Please reboot to apply all changes"

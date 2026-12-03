@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ~/.dotfiles/scripts/public-repo-check - tracked, public. Git hook for every repo on the machine, run twice:
+#   pre-commit  scans the staged changes      (git calls it with no arguments)
+#   pre-push    scans every outgoing commit   (git calls it with <remote> <url>, refs on stdin)
+# Registered in ~/.dotfiles/.gitconfig as a *named*, config-based hook ([hook "public-repo-check"], needs a recent
+# git), so each repo's own hooks (.git/hooks, husky, pre-commit, ...) still run too. Older git ignores it.
+#
+# What it is for: keep private details out of PUBLIC repos - this machine's name, your login name, home paths,
+# private IPs, keys, tokens, webhooks, public SSH keys, key fingerprints, password-like values, secret-looking
+# files. The patterns live in scripts/secret-scan. Findings block the commit / push.
+# Only for public repos: private/internal GitHub repos are skipped (asked via gh); other hosts count as public.
+# At commit time a repo with no remote yet is skipped (the push check covers its first push).
+#
+#   git commit --no-verify / git push --no-verify     skip the check once
+#   git config hook.public-repo-check.enabled false   turn it off in one repo
+#   git config --add public-repo-check.allow '<regex>'  allow a pattern (repo or --global config)
+#   public-repo-check --scan <revs>                   scan by hand, e.g. --scan origin/main..HEAD
+set -uo pipefail
+
+ZERO=0000000000000000000000000000000000000000
+SCAN="$(dirname "$0")/secret-scan"
+
+visibility() {  # visibility <remote-url> -> public | private | internal | unknown
+  local url="$1" slug
+  case "$url" in
+    *github.com[:/]*) slug="${url#*github.com[:/]}"; slug="${slug%.git}"; slug="${slug%/}" ;;
+    *) echo unknown; return ;;
+  esac
+  command -v gh >/dev/null 2>&1 || { echo unknown; return; }
+  gh repo view "$slug" --json visibility --jq '.visibility | ascii_downcase' 2>/dev/null || echo unknown
+}
+cached_visibility() {  # same, cached for a day in .git (commits are frequent; pushes always ask fresh)
+  local url="$1" cache now line
+  cache="$(git rev-parse --git-dir)/public-repo-check.visibility"
+  now="$(date +%s)"
+  if [ -f "$cache" ]; then
+    line="$(cat "$cache")"     # <time> <url> <visibility>
+    if [ "$(echo "$line" | cut -d' ' -f2)" = "$url" ] && [ $(( now - $(echo "$line" | cut -d' ' -f1) )) -lt 86400 ]; then
+      echo "$line" | cut -d' ' -f3; return
+    fi
+  fi
+  line="$(visibility "$url")"
+  echo "$now $url $line" >"$cache" 2>/dev/null || true
+  echo "$line"
+}
+
+advice() {  # advice <commit|push>
+  {
+    echo
+    echo "Fix it before it is published (for commits already made: edit, then git commit --amend or"
+    echo "git rebase -i - not a new commit, the history is published too). If a finding is fine to publish:"
+    printf '  %-52s %s\n' "git $1 --no-verify" "skip this check once" \
+      "git config --add public-repo-check.allow '<regex>'" "always allow that pattern in this repo" \
+      "git config hook.public-repo-check.enabled false" "turn the check off for this repo"
+  } >&2
+}
+
+# --------------------------------------------------------------------------------------------------- main
+if [ "${1:-}" = "--scan" ]; then
+  [ -n "${2:-}" ] || { echo "usage: public-repo-check --scan <revs>" >&2; exit 2; }
+  shift
+  if "$SCAN" --range "$@"; then echo "public-repo-check: nothing found in $*"; exit 0; fi
+  exit 1
+fi
+
+if [ $# -eq 0 ]; then
+  # pre-commit: the remote this branch pushes to, else origin; no remote at all -> not published yet
+  remote="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null | cut -d/ -f1)"
+  remote="${remote:-origin}"
+  url="$(git remote get-url "$remote" 2>/dev/null)" || exit 0
+  vis="$(cached_visibility "$url")"
+  case "$vis" in private|internal) exit 0 ;; esac
+  report="$("$SCAN" --staged)" && exit 0
+  echo "public-repo-check: this commit to a ${vis/unknown/possibly public} repo ($url) would add:" >&2
+  echo "$report" >&2
+  advice commit
+  exit 1
+fi
+
+remote="$1" url="$2"
+vis="$(visibility "$url")"
+case "$vis" in private|internal) exit 0 ;; esac
+report=""
+while read -r _ lsha _ rsha; do
+  [ "$lsha" = "$ZERO" ] && continue                         # deleting a remote branch publishes nothing
+  if [ "$rsha" = "$ZERO" ]; then out="$("$SCAN" --range "$lsha" --not "--remotes=$remote")"  # new branch
+  else out="$("$SCAN" --range "$rsha..$lsha")"; fi
+  [ -n "$out" ] && report="$report$out"$'\n'
+done
+[ -z "$report" ] && exit 0
+echo "public-repo-check: this push to a ${vis/unknown/possibly public} repo ($url) would publish:" >&2
+printf '%s' "$report" >&2
+advice push
+exit 1

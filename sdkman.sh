@@ -1,8 +1,15 @@
 #!/bin/zsh
+# ~/.dotfiles/sdkman.sh - tracked; run manually: zsh ~/.dotfiles/sdkman.sh (install.sh's install_java calls it).
+# What it is for: the JVM toolchain via SDKMAN - latest Temurin JDK 11/17/21/25 (25 = default), removes
+# superseded builds, plus maven and gradle. Re-run to upgrade.
 
 echo "Installing SDKMAN! and basic Java dependencies"
 # Install SDKMAN!
-curl -s "https://get.sdkman.io?rcupdate=false" | bash
+# HTTPS only, complete download before it runs (no published checksum for the installer script)
+sdkman_installer="$(mktemp)"
+curl --proto '=https' --tlsv1.2 -fsSL "https://get.sdkman.io?rcupdate=false" -o "$sdkman_installer" \
+  && bash "$sdkman_installer"
+rm -f "$sdkman_installer"
 source "$HOME/.sdkman/bin/sdkman-init.sh" || sdk version || echo "Try running \"source \
 \"$HOME/.sdkman/bin/sdkman-init.sh\"\""
 

@@ -1,3 +1,6 @@
+/* ~/.dotfiles/.local/github-markdown-css/gh-md.css - tracked asset, not installed anywhere.
+   What it is for: GitHub-style CSS for markdown previews in vim (markdown-preview.nvim, g:mkdp_markdown_css
+   in .vimrc points here). */
 .markdown-body .octicon {
   display: inline-block;
   fill: currentColor;

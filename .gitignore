@@ -1,4 +1,7 @@
+# ~/.dotfiles/.gitignore - files in this repo that must never be committed (the repo is public).
+# Machine-specific files live outside the repo (~/.gitconfig.local, ~/.claude/..., ~/.config/...);
+# .gitconfig.local is listed too in case one is ever copied in here by mistake.
 .DS_Store
 .claude/settings.local.json
-CLAUDE.md
 .idea/
+.gitconfig.local

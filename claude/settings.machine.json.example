@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to ~/.claude/settings.machine.json (NOT tracked) for per-machine overrides, then re-run: bash ~/.dotfiles/install.sh --claude-only. Values here win over settings.base.json; permission lists are added to the base lists.",
+  "model": "opus",
+  "permissions": {
+    "allow": []
+  }
+}

@@ -1,3 +1,6 @@
+.. ~/.dotfiles/README.rst - tracked. What it is for: the human-facing setup procedure (manual steps,
+   install.sh, the guided setup, Claude Code, GitHub/GPG). reStructuredText, renders on GitHub.
+
 Initial setup and configuration
 ###############################
 
@@ -10,7 +13,7 @@ Initial setup and configuration
 * A home box running MacOS
 
 | Perform the steps in the following order.
-| If used for a virtual machine or WSL, skip SSH and GPG keys creation and start from `Install Git`_.
+| If used for a virtual machine or WSL, skip GitHub auth and GPG key setup and start from `Install Git`_.
 
 -----
 
@@ -33,10 +36,12 @@ Manual configuration - Linux Mint
 
 See `Appendix: Linux Mint`_.
 
-Create SSH and GPG keys
------------------------
+GitHub auth and GPG keys
+------------------------
 
-See `Appendix: SSH and GPG keys`_.
+| GitHub is accessed over HTTPS with the GitHub CLI (``gh``) as the git credential helper - **no SSH keys**.
+| ``install.sh`` runs the ``gh`` login for you. GPG keys are still used for commit signing.
+| See `Appendix: GitHub auth and GPG keys`_.
 
 
 Install git
@@ -56,9 +61,7 @@ Sync with dotfiles (this) repo
 .. code-block:: bash
 
     rm -rf ~/.dotfiles
-    # if you've set up an SSH key and have access to this repository, you can use ssh:
-    git clone git@github.com:yevgenykuz/.dotfiles.git ~/.dotfiles
-    # otherwise, use https:
+    # public repo: anonymous https clone, no auth needed yet (install.sh sets up gh auth later)
     git clone https://github.com/yevgenykuz/.dotfiles.git ~/.dotfiles
     # make sure all .sh files have execute permission. If not, give it with:
     chmod +x ~/.dotfiles/*.sh
@@ -78,6 +81,185 @@ Run install.sh
 
     bash ~/.dotfiles/install.sh
     # this script may take some time, resulting in multiple requests for sudo password
+    # partial runs:
+    bash ~/.dotfiles/install.sh --claude-only   # re-apply only the Claude Code config (see `Claude Code`_)
+    bash ~/.dotfiles/install.sh --guide         # only the guided setup below
+
+Guided setup
+------------
+| At the end, ``install.sh`` offers the guided setup (``scripts/dotfiles-guide``, on ``PATH`` as ``dotfiles-guide``).
+| It walks through everything that needs a decision, a secret or a browser login. Every step first checks the
+  current state, shows what is already done, and only asks about what is missing - so it is safe to re-run.
+| Anything you skip is listed at the end as "Still open".
+|
+
+.. code-block:: bash
+
+    dotfiles-guide            # walk through all steps
+    dotfiles-guide --status   # show the status of every step, change nothing
+    dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key, see `Appendix: Touch ID (macOS)`_
+    dotfiles-guide --security             # only the read-only security check (step 10)
+
+=====  ===========================  ==============================================================================
+Step   What                         What it does / asks
+=====  ===========================  ==============================================================================
+1      Machine role                 ``personal`` or ``work`` (stored in ``~/.config/dotfiles/role``); sets defaults
+2      GPG signing key              configures ``pinentry-mac`` on macOS; if git's signing key is missing:
+                                    **import** it from a file exported on another machine (trusted as your own,
+                                    file deleted afterwards) or **create** a new one
+3      Git identity                 writes ``~/.gitconfig.local``: email, key, signing policy (always / only in
+                                    work repos under ``~/projects/work/`` / never); test-signs a commit; flags a
+                                    leftover ``~/projects/work/.gitconfig``
+4      GitHub                       ``gh auth login`` (browser); work: adds the personal account and switches back;
+                                    optionally uploads the GPG key; flags leftover SSH keys
+5      Claude Code + Slack          checks Claude Code and its config; stores the Slack webhook (hidden input,
+                                    mode 600) and sends a test message
+6      Claude machine notes         writes ``~/.claude/machine.md``: machine description, Slack workspace, and
+                                    (work) the GitHub App exception to the commit rules
+7      Claude approved folders      approves ``~/.dotfiles`` / ``~/projects`` and any extra folders, exclusions
+8      Go private modules (work)    sets ``GOPRIVATE`` (no tokens needed, git uses the gh login)
+9      Touch ID (macOS)             Touch ID for ``sudo`` (``/etc/pam.d/sudo_local``; works in tmux, the
+                                    password still works); an SSH key in the Secure Enclave that needs Touch ID,
+                                    added to ``~/.ssh/config``. See `Appendix: Touch ID (macOS)`_
+10     Security check (read only)   macOS only: FileVault, firewall + stealth mode, SIP, Gatekeeper, remote-access
+                                    services, automatic security updates, screen lock (up to 1 min grace), guest
+                                    account, auto login. All OSes: SSH client settings and permissions, shell
+                                    history, credentials left in shell history or Claude Code's transcripts
+                                    (masked). Changes nothing
+11     Manual leftovers             points to the appendices below
+=====  ===========================  ==============================================================================
+
+| Every file the guide creates starts with a comment saying what it is for, who wrote it and when.
+| To carry your existing GPG key to a new machine, on the old one run
+  ``gpg --export-secret-keys --armor <KEYID> > key.asc``, move the file over (AirDrop / USB), and choose
+  "import" in step 2.
+
+Set per-machine git identity
+----------------------------
+| The tracked ``.gitconfig`` holds the public defaults (personal email, personal GPG key, signing on).
+| Anything machine-specific (e.g. a work identity on a work laptop) goes in ``~/.gitconfig.local``, which is
+  **not tracked** and is included by ``.gitconfig`` after the defaults, so its values win.
+| Signing policy per machine: always, never, or **only in work repos** - for the latter ``~/.gitconfig.local`` sets
+  ``gpgsign = false`` and conditionally includes the tracked ``git/sign-commits.gitconfig`` for ``~/projects/work/``.
+| Other **work-repo-only** settings (e.g. a ``core.excludesFile`` ignore list) go in the untracked
+  ``~/.gitconfig.work-repos``, included for ``~/projects/work/`` too. Keep them there, not in ``~/.gitconfig.local``:
+  a setting there applies to every repo, including this one.
+| This replaces the old untracked ``~/projects/work/.gitconfig``: the guide moves its ``core.excludesFile`` into
+  ``~/.gitconfig.work-repos`` (reading only that value), then you revoke any token in the old file and delete it.
+| The guide regenerates ``~/.gitconfig.local`` on request; hand edits **below its marker line** are kept, and the
+  previous version is saved as ``~/.gitconfig.local.bak-*``.
+| If ``~/.gitconfig.local`` does not exist, git silently uses the public defaults - nothing breaks.
+| **Commit and push check for public repos:** ``.gitconfig`` registers ``scripts/public-repo-check`` as a
+  ``pre-commit`` **and** ``pre-push`` hook for every repo (a double check on purpose: the push check also covers
+  commits made with ``--no-verify`` or before a repo went public). For public repos only (private GitHub repos are
+  skipped, other hosts count as public; at commit time a repo with no remote yet is skipped) it scans the staged
+  changes / outgoing commits - added lines, commit messages, new file names - for this machine's name, your
+  login name, home paths, private IPs, private keys, tokens and webhooks, public SSH keys and key fingerprints,
+  password-like values and secret-looking files, and blocks the commit / push if it finds any. The patterns live
+  in ``scripts/secret-scan``. Your ``user.name``, ``user.email`` and ``user.signingkey`` are always allowed. It is
+  a named (config-based) hook, so each repo's own hooks still run; a git without config-based hooks ignores it
+  (the guide, step 3, warns).
+
+.. code-block:: bash
+
+    public-repo-check --scan origin/main..HEAD          # scan commits by hand
+    secret-scan --staged                                 # scan staged changes by hand
+    secret-scan --files ~/.zsh_history ~/.claude         # credentials in local files (values masked)
+    git commit --no-verify / git push --no-verify        # skip once
+    git config --add public-repo-check.allow '<regex>'   # allow a pattern (in one repo, or --global)
+    git config hook.public-repo-check.enabled false      # turn it off in one repo
+    git hook list --show-scope pre-push                  # which pre-push hooks run here (same for pre-commit)
+
+| The guided setup (step 3) creates it for you; manually:
+|
+
+.. code-block:: bash
+
+    # personal machine: nothing to do, the defaults apply
+    # work (or any other) machine: create the local override from the template and edit it
+    cp ~/.dotfiles/.gitconfig.local.example ~/.gitconfig.local
+    vim ~/.gitconfig.local   # set user.email, user.signingkey (see `GPG key`_), commit.gpgsign
+    # verify which file each value comes from:
+    git config --show-origin --get-all user.email
+    git config user.signingkey
+
+
+Claude Code
+===========
+| ``install.sh`` installs Claude Code (official native installer, self-updating, ``~/.local/bin/claude``) and
+  applies a baseline config from ``~/.dotfiles/claude/``. Log in once by running ``claude``.
+|
+
+Files
+-----
+* ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, Slack alerts, folders);
+  imports ``~/.claude/machine.md``
+* ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
+  then ``~/.claude/settings.machine.json`` on top
+* ``~/.claude/hooks/dir-guard.py`` - **copied**: the folder guard (editing the repo copy doesn't change the live
+  guard until you re-run ``--claude-only``)
+* ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack
+* ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
+  windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking)
+* ``~/.claude/machine.md`` - **created once from a template, not tracked**: per-machine / employer-specific instructions
+* ``~/.claude/settings.machine.json`` - **optional, not tracked**: per-machine overrides (model, extra allows);
+  template: ``claude/settings.machine.json.example``
+* ``~/.claude/approved-dirs`` - **not tracked**: folders Claude may work in (``claude-approve``)
+* ``~/.config/claude-alerts/slack_webhook`` - **not tracked, secret**: the Slack webhook URL (mode 600)
+
+| After changing anything under ``claude/`` or ``settings.machine.json``: ``bash ~/.dotfiles/install.sh --claude-only``.
+| Never synced: ``~/.claude.json`` (account/login), ``~/.claude/projects/`` (transcripts, memory), ``history.jsonl``,
+  and the org-delivered ``policy-limits.json`` / ``remote-settings.json`` on work machines.
+
+Baseline settings
+-----------------
+* Transcripts kept 180 days (``cleanupPeriodDays``), so long projects can still be resumed.
+* No Claude attribution in commits/PRs; default model ``opus``.
+* Asks before ``git push``, ``rm -rf``, ``kubectl delete``, ``helm uninstall``, ``terraform apply/destroy``.
+* Never reads ``~/.ssh``, ``~/.gnupg``, AWS credentials, the Slack webhook, ``~/.gitconfig.local``, ``.env`` files.
+* Asks first (you can approve one use) before reading other credential files - ``~/.config/gh``, ``~/.kube``,
+  ``~/.docker/config.json``, ``~/.npmrc``, ``~/.netrc``, ``~/.aws/config`` - or running commands that print secrets:
+  ``gh auth token``, ``security find-*-password`` / ``dump-keychain``, ``kubectl config view --raw``,
+  ``aws configure export-credentials`` / ``get``, ``aws sts get-session-token``, ``docker login``.
+  To always allow one on a machine, add it to ``permissions.allow`` in ``~/.claude/settings.machine.json``.
+* The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
+* Slack alert when a session waits for a permission or an answer (``Notification`` hooks).
+* Status line with subscription quota (5-hour and weekly windows); no feedback surveys or feedback drafts;
+  no background memory consolidation (``autoDreamEnabled: false``), so an idle session uses no quota for it.
+
+Slack alerts
+------------
+| Each machine posts to a private channel in its own Slack workspace (work workspace on the work laptop,
+  personal workspace elsewhere). Only the webhook differs; the guided setup (step 5) stores it.
+| To create a webhook: api.slack.com/apps > Create New App > From scratch > pick the workspace >
+  Incoming Webhooks > On > Add New Webhook > pick the private channel > copy the ``https://hooks.slack.com/...`` URL.
+
+.. code-block:: bash
+
+    ~/.config/claude-alerts/notify.sh "test message"   # what Claude runs; the URL is never printed
+
+Approved folders
+----------------
+| Claude may only work inside explicitly approved folders and their subfolders. Nothing is approved by default,
+  and every new folder must be added by you. Enforced on every tool call by ``dir-guard.py`` (a ``PreToolUse`` hook):
+
+* never above ``$HOME``, except approved external drives (``/Volumes/<drive>``, ``/media``, ``/run/media``, ``/mnt``)
+* iCloud Drive (``~/Library/Mobile Documents``) and ``~/Library/CloudStorage`` (OneDrive, Google Drive, Dropbox)
+  are always blocked; if iCloud "Desktop & Documents" sync is on, don't approve ``~/Desktop`` / ``~/Documents``
+* exclusions win over approvals; symlinks and ``..`` are resolved, so they can't escape
+* a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
+* Claude can't edit the list, the guard or its settings
+
+.. code-block:: bash
+
+    claude-approve add [dir]       # approve a folder + subfolders (default: current folder)
+    claude-approve exclude <dir>   # carve out a subfolder
+    claude-approve remove <dir>
+    claude-approve check [dir]
+    claude-approve list
+
+| **Limit:** shell commands are checked by best effort, not sandboxed. File tools (Read/Edit/Write/Glob/Grep) are
+  always checked.
 
 
 Appendix: MacOS
@@ -156,7 +338,6 @@ iTerm2 (do these after running ``install.sh``):
 * Settings > Pointer > General > Focus follows mouse
 * Now restart iterm2 (click the icon in the dock it the window doesn't show up), and then > Window > Save window arrangement
 * Settings > General > Startup > Window restoration policy > Open default window arrangement
-* To allow touch ID with sudo - edit ``/etc/pam.d/sudo`` and add ``auth sufficient pam_tid.so`` at the top
 * Settings > Advanced > Allow sessions to survive logging out and back in > set to ``No``
 * Restart to apply
 
@@ -183,52 +364,55 @@ Misc.
 * Complete Linux Mint system report tasks
 
 
-Appendix: SSH and GPG keys
-==========================
+Appendix: GitHub auth and GPG keys
+==================================
 
-SSH key
--------
+GitHub auth with gh
+-------------------
+| Git talks to GitHub over HTTPS only. ``.gitconfig`` wires ``gh auth git-credential`` as the credential helper and
+  rewrites any ``git@github.com:`` / ``ssh://git@github.com/`` URL to HTTPS, so SSH keys are never used for GitHub.
+| The token lives in the OS keychain (not in a file), is scoped, and is listed and revocable per device under
+  GitHub > Settings > Applications > Authorized OAuth Apps > GitHub CLI. Note: it does not expire on its own -
+  revoke it there when a machine is retired.
 
-* Creation:
-
-.. code-block:: bash
-
-   ssh-keygen -t rsa -b 4096 -C "yevgenyku@gmail.com"
-   # Accept default file location, and then type a pass phrase
-   # --> Done
-   # To use it, copy your public key to system clipboard:
-   xclip -sel clip < ~/.ssh/id_rsa.pub
-   # or, if xclip complains about "Error: Can't open display: (null)" just cat the contents and copy manually
-   cat ~/.ssh/id_rsa.pub
-   # Paste into target location
-
-* Deletion:
+* Login (``install.sh`` does this automatically if no account is logged in):
 
 .. code-block:: bash
 
-   rm ~/.ssh/id_rsa*
+    gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key
+    gh auth status
 
-* Password testing:
-
-.. code-block:: bash
-
-   # Load it into your SSH agent:
-   ssh-add
-   # If it was loaded, unload it:
-   ssh-add -d
-
-* MacOS integration:
+* Multiple accounts on one machine (e.g. work laptop with a work account + the personal ``yevgenykuz`` account):
 
 .. code-block:: bash
 
-   # Add to macos keychain:
-   ssh-add --apple-use-keychain ~/.ssh/id_rsa
-   # Add the following to ~/.ssh/config to persist after reboot
-   Host *
-     ServerAliveInterval 60
-     UseKeychain yes
-     AddKeysToAgent yes
-     IdentityFile ~/.ssh/id_rsa
+    # add the second account (this makes it the ACTIVE one):
+    gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key
+    # switch the active account back to the one that should be the default on this machine:
+    gh auth switch --hostname github.com --user <default-account>
+    # repos under github.com/yevgenykuz/ always use the yevgenykuz account (``credential`` section in .gitconfig),
+    # every other repo uses the active account. Check what git will get for a URL:
+    printf 'url=https://github.com/yevgenykuz/<private-repo>.git\n\n' | git credential fill | grep username
+
+* Scopes: keep them minimal. Add or drop scopes without re-login:
+
+.. code-block:: bash
+
+    gh auth refresh --scopes write:gpg_key        # e.g. to upload a GPG key (below)
+    gh auth refresh --remove-scopes write:gpg_key # ...and drop it again right after (the guide, step 4, offers it)
+    gh auth status --active                       # "Token scopes": the defaults are gist, read:org, repo, workflow
+
+* Migrating an existing machine off SSH keys:
+
+.. code-block:: bash
+
+    # existing clones keep working unchanged thanks to the insteadOf rewrite; optionally make it explicit:
+    git remote set-url origin https://github.com/<owner>/<repo>.git
+    # remove the SSH key(s) from GitHub (Settings > SSH and GPG keys), or:
+    gh auth refresh --scopes admin:public_key && gh ssh-key list
+    gh ssh-key delete <ID>
+    # then delete the local key pair (keep ~/.ssh/known_hosts and ~/.ssh/config for non-GitHub hosts):
+    rm ~/.ssh/id_rsa ~/.ssh/id_rsa.pub
 
 GPG key
 -------
@@ -252,7 +436,11 @@ GPG key
     gpg --armor --export <KEYID> | xclip -sel clip
     # or, if xclip complains about "Error: Can't open display: (null)" just show the contents and copy manually
     gpg --armor --export <KEYID>
-    # Paste into target location
+    # Paste into target location, or upload it to GitHub directly (needs the write:gpg_key scope, see above):
+    # (no --title: GitHub's public API shows a GPG key's title, so don't name it after the machine)
+    gpg --armor --export <KEYID> | gh gpg-key add -
+    gh auth refresh --remove-scopes write:gpg_key   # done with the scope
+    # then set it in ~/.gitconfig.local (user.signingkey) if it is not the default key - see `Set per-machine git identity`_
 
 * Current key ID retrieval:
 
@@ -285,8 +473,31 @@ GPG key
     gpg --keyserver keyserver.ubuntu.com --send-keys <KEYID>
     gpg --keyserver keys.openpgp.org --send-keys <KEYID>
     gpg --keyserver pgp.mit.edu --send-keys <KEYID>
+    # "No route to host": dirmngr is trying IPv6 - add "disable-ipv6" to ~/.gnupg/dirmngr.conf, then: gpgconf --kill dirmngr
+    # pgp.mit.edu is often down and just hangs - skip it.
+    # keys.openpgp.org strips the user ID (and with it the main key's expiry) until the email is verified:
+    # upload once at https://keys.openpgp.org/upload and click the link it emails.
 
-* MacOS integration:
+* Expiry renewal (git then fails with "gpg failed to sign the data ... KEYEXPIRED"):
+
+.. code-block:: bash
+
+    # Extending keeps the same key, so old signatures stay valid. Get both fingerprints
+    # (show-unusable-subkeys: expired subkeys are hidden otherwise):
+    gpg --list-keys --with-subkey-fingerprints --list-options show-unusable-subkeys <KEYID>
+    # Extend the main key AND the encryption subkey. Name the subkey explicitly: '*' skips already-expired subkeys.
+    gpg --quick-set-expire <KEY_FPR> 2y
+    gpg --quick-set-expire <KEY_FPR> 2y <SUBKEY_FPR>
+    # Check: both lines should say "expires", not "expired":
+    gpg --list-keys --keyid-format LONG --list-options show-unusable-subkeys <KEYID>
+    # GitHub does not refresh an uploaded key - replace it (needs the admin:gpg_key scope:
+    # gh auth refresh -h github.com -s admin:gpg_key):
+    gh gpg-key delete <KEYID> --yes
+    gpg --armor --export <KEYID> | gh gpg-key add -
+    gh auth refresh -h github.com --remove-scopes admin:gpg_key   # don't keep the scope
+    # Then re-publish it to the key servers (see Key publishing above).
+
+* MacOS integration (the guided setup, step 2, does this automatically):
 
 .. code-block:: bash
 
@@ -294,6 +505,58 @@ GPG key
    pinentry-program /opt/homebrew/bin/pinentry-mac
    # Then run:
    gpgconf --kill gpg-agent
+
+
+Appendix: Touch ID (macOS)
+==========================
+
+| The guided setup (step 9) sets up Touch ID, or Apple Watch approval, for ``sudo`` and for SSH. GPG is left as
+  it is: pinentry-mac reads the passphrase from the Keychain.
+
+* ``sudo``: ``/etc/pam.d/sudo_local`` (kept across macOS updates, included by ``/etc/pam.d/sudo``):
+
+.. code-block:: bash
+
+    # optional + reattach: makes Touch ID work inside tmux too (brew install pam-reattach, done by install.sh)
+    auth       optional       /opt/homebrew/lib/pam/pam_reattach.so ignore_ssh
+    # sufficient: a fingerprint is enough, but cancelling the dialog falls back to your password
+    auth       sufficient     pam_tid.so
+
+    sudo -k; sudo true                 # test (sudo -k makes sudo forget it just authenticated you)
+    sudo rm /etc/pam.d/sudo_local      # undo
+
+* If the dialog offers only the Apple Watch (or the password): macOS has locked Touch ID until you unlock the
+  screen with your password once (after a restart, or after a long time without a password unlock). Lock with
+  ``Ctrl+Cmd+Q``, unlock by typing the password.
+* For a root shell use ``sudo -i``, not ``sudo -s``: on macOS ``sudo -s`` keeps your ``HOME``, so root loads your
+  ``.zshrc`` and leaves root-owned files in ``~/.oh-my-zsh/cache`` and ``~/.cache`` (fix:
+  ``sudo chown -R $USER:staff ~/.oh-my-zsh/cache``).
+* SSH (macOS 26+): a key created by macOS inside the Secure Enclave. It can't be copied off the Mac (one key per
+  machine, named ``ssh-<hostname>``) and every use needs Touch ID. ``~/.ssh/id_ecdsa_sk_rk_ssh-<hostname>`` is only a
+  handle to it; the guide adds ``SecurityKeyProvider /usr/lib/ssh-keychain.dylib`` and that ``IdentityFile`` to
+  ``~/.ssh/config``. Put the ``.pub`` line in the server's ``~/.ssh/authorized_keys``.
+  The key's certificate has a "Valid To" date a year out: SSH ignores it (tested with an expired one).
+
+.. code-block:: bash
+
+    sc_auth list-ctk-identities                    # keys in the Secure Enclave (label, hash, Touch ID = bio)
+    sc_auth list-ctk-identities -t ssh             # the same, with SSH fingerprints
+    # an EXTRA key (the default stays one per machine): creates ssh-<name>, prints its public key, and asks
+    # which hosts should use it (added to ~/.ssh/config above the default "Host *" block):
+    dotfiles-guide --new-ssh-key work
+    # replace this machine's default key: delete it, then run dotfiles-guide again (step 9 makes a new one)
+    sc_auth delete-ctk-identity -h <hash> && rm ~/.ssh/id_ecdsa_sk_rk_ssh-$(hostname -s)*
+    # remove any key: delete it as above, its block in ~/.ssh/config, and its line in servers' authorized_keys
+
+* Test without a server: a throwaway OpenSSH server in Docker (only reachable from this Mac):
+
+.. code-block:: bash
+
+    docker run -d --rm --name sshtest -p 127.0.0.1:2222:2222 -e USER_NAME=test \
+      -e PUBLIC_KEY="$(cat ~/.ssh/id_ecdsa_sk_rk_ssh-$(hostname -s).pub)" lscr.io/linuxserver/openssh-server
+    ssh -p 2222 -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/dev/null test@localhost 'echo LOGIN_OK'      # Touch ID, then LOGIN_OK
+    docker stop sshtest
 
 
 Meta

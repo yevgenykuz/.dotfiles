@@ -1,7 +1,12 @@
-# Attach to tmux if zsh was not started from tmux itself nor from JetBrains tools
-# Attaching will work because tmux server is started on boot by the 'tmux-continuum' tmux plugin
+# ~/.dotfiles/.zshrc -> symlinked to ~/.zshrc by install.sh (create_links). Tracked.
+# What it is for: the main interactive shell. Attaches to tmux, loads oh-my-zsh + powerlevel10k (.p10k.zsh),
+# the plugin list, PATH (incl. ~/.dotfiles/scripts for dotfiles-guide / claude-approve / update_system and
+# ~/.local/bin for claude), aliases, and a lazy-loading nvm shim. macOS vs Linux via `uname -s`.
+
+# Attach to tmux if a server with sessions is already running (started on boot by tmux-continuum).
+# Guard with `tmux ls` so we don't trigger a slow auto-restore by accidentally starting a new server.
 if [[ "$TMUX" = "" && "$TERMINAL_EMULATOR" != "JetBrains-JediTerm" ]]; then
-  tmux -u attach;
+  tmux ls &>/dev/null && tmux -u attach
 fi
 
 # Enable Powerlevel10k theme instant prompt. Should stay close to the top of ~/.zshrc.
@@ -41,7 +46,7 @@ export PATH=$HOME/.istioctl/bin:$PATH
 # Add Go to PATH:
 export GOPATH=$HOME/go
 if [[ "$(uname -s)" == *[Dd]arwin* ]] 2>/dev/null; then # Darwin (MacOS) - with brew
-  export GOROOT="$(brew --prefix golang)/libexec"
+  export GOROOT="/opt/homebrew/opt/go/libexec"
 else # Linux
   export GOROOT=/usr/local/go
 fi
@@ -60,6 +65,9 @@ setopt INC_APPEND_HISTORY
 setopt SHARE_HISTORY
 # Remove duplicates first from internal history list
 setopt HIST_EXPIRE_DUPS_FIRST
+# Don't save commands that start with a space: type " export TOKEN=..." to keep a secret out of ~/.zsh_history
+# (bash does the same via HISTCONTROL=ignoreboth in .bashrc)
+setopt HIST_IGNORE_SPACE
 # Don't save duplicated commands to the history list
 setopt HIST_IGNORE_DUPS
 # Remove older duplicates from the history list
@@ -84,6 +92,7 @@ SAVEHIST=5000   # Maximum history list size
 
 # oh-my-zsh options:
 DISABLE_UPDATE_PROMPT=true    # Update oh-my-zsh automatically
+DISABLE_AUTO_UPDATE=true      # Disable the network check entirely (update manually with `omz update`)
 
 # Theme:
 POWERLEVEL9K_MODE='nerdfont-complete'
@@ -114,7 +123,6 @@ plugins=(
   golang
   node
   npm
-  nvm
   python
   pip
   virtualenv

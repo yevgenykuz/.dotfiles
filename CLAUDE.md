@@ -1,0 +1,152 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Personal dotfiles for `yevgenykuz`. Cloned to `~/.dotfiles`, from which `install.sh`
+symlinks the config files into `$HOME`. There is no build step, no test suite, and no
+package to publish — the "code" is shell config and one large idempotent provisioning
+script. Supports MacOS (Homebrew), Ubuntu-flavored Linux (apt), and WSL, all detected at
+runtime via `uname -s`.
+
+## Common commands
+
+```bash
+bash ~/.dotfiles/install.sh   # full provision: install packages, symlink dotfiles, set up tools
+update_system                 # on PATH via scripts/; brew/apt update+upgrade+cleanup, then vim plugins + oh-my-zsh
+vim +PlugInstall +qall!       # reinstall vim plugins (vim-plug)
+zsh ~/.dotfiles/sdkman.sh     # SDKMAN + latest Temurin JDK 11/17/21/25 (25 default, old builds pruned) + maven + gradle
+bash ~/.dotfiles/install.sh --claude-only   # re-apply only the Claude Code config
+dotfiles-guide [--status]     # guided post-install setup (GPG, git identity, gh, Claude, Slack, folders, Touch ID)
+dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key (default: one per machine, step 9)
+dotfiles-guide --security    # read-only security check (macOS posture on Macs; SSH, history, leftover secrets)
+secret-scan --range <revs> | --staged | --files <path>...   # the pattern scanner behind the git hooks
+claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
+```
+
+There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test runner.
+
+## Architecture
+
+- **`install.sh`** is the entry point and the source of truth for how a machine is set up.
+  Its whole body is a library of `function`s (e.g. `install_macos_packages`, `create_links`,
+  `beautify_shell`, `install_java`), and the bottom of the file branches on OS
+  (Darwin / Linux / WSL) to call a specific ordered subset of them. Linux additionally
+  offers a full-vs-minimal interactive menu. **To change what gets installed or configured,
+  edit the relevant function AND make sure it is called in each OS branch that needs it** —
+  the branches do not share a single list. On macOS, `install_macos_non_brew` installs AWS CLI
+  (official .pkg) and Docker Desktop (official .dmg) deliberately outside brew.
+
+- **`create_links()`** (in `install.sh`) defines the `src2dest` map that decides which
+  dotfiles get symlinked into `$HOME` (`.bashrc`, `.zshrc`, `.p10k.zsh`, `.gitconfig`,
+  `.tmux.conf`, `.vimrc`). Originals are backed up to `~/.dotfiles_backup`. **A new tracked
+  dotfile is not actually linked into `$HOME` until it is added to this map.**
+
+- **OS detection pattern**: shell code throughout the repo branches with
+  `if [[ "$(uname -s)" == *[Dd]arwin* ]]`. `.zshrc` and `.bashrc` use this to switch
+  aliases and tool paths (e.g. `gls` vs `ls`, `bat` vs `batcat`, `GOROOT` location).
+  Preserve this idiom rather than assuming one platform.
+
+- **`.zshrc`** is the primary interactive shell config: oh-my-zsh with the
+  `powerlevel10k` theme, a large curated `plugins=(...)` list (dev tooling: git, kubectl,
+  helm, aws, azure, gcloud, sdk, etc.), PATH exports, and aliases. nvm is NOT an omz plugin:
+  it is lazy-loaded by a shim function near the bottom of `.zshrc` for startup speed. omz
+  auto-update is disabled (`DISABLE_AUTO_UPDATE`); `update_system` runs it. It auto-attaches
+  to tmux on launch only if a tmux server is already running (guarded by `tmux ls`, so a new
+  shell never starts a server and triggers a slow continuum restore), and never in JetBrains. `.bashrc` is a
+  lighter fallback for non-zsh contexts.
+
+- **Version managers are intentionally layered**: SDKMAN for the JVM stack (`sdkman.sh`),
+  `nvm` for Node (installed by `install_nvm_npm_yarn`), Homebrew/apt for everything else.
+  Don't replace these with direct installs.
+
+- **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
+  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota status line) are symlinked, `hooks/dir-guard.py` is *copied* (so editing it here
+  doesn't change the live guard until `--claude-only` runs), `settings.base.json` is merged into
+  `~/.claude/settings.json` by `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`;
+  lists unioned, hooks merged by matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
+  fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`; its Bash checks are
+  heuristic. Keep it dependency-free Python 3.
+
+- **`scripts/dotfiles-guide`** is the interactive post-install walkthrough (offered at the end of
+  `install.sh`). Each step checks state first, so it must stay idempotent and `--status` must never
+  change anything. Everything interactive (browser logins, secrets, key creation/import) belongs here,
+  not in `install.sh`. It writes all the machine's untracked files. On macOS it also sets up Touch ID
+  (`/etc/pam.d/sudo_local` via sudo, and a Secure Enclave SSH key + a block in `~/.ssh/config`).
+
+- **Every file explains itself**: tracked and generated files start with a header saying what the file
+  is for, where it lives / is linked, and who writes it. Keep that up when adding or generating files.
+  Files that can't hold comments (JSON, fonts, dconf dumps) are explained in a README.md in their folder,
+  or via a `_comment` key in our own JSON (`_`-keys are stripped by merge-settings.py).
+
+- **`.local/`** holds assets copied/referenced during install (fonts, iTerm2 profile,
+  github-markdown css). **`dconf-files/`** holds exported Linux Cinnamon/GNOME-terminal
+  settings loaded via `dconf load`. **`.wip/`** is an in-progress scratch area — not linked
+  or installed.
+
+## Editor, terminal, and git specifics
+
+- **`.vimrc`** is organized into folded sections (`{{{ ... }}}`) — keep new config inside
+  the relevant section. Plugins are managed by **vim-plug** (`~/.vim/plugged`,
+  auto-bootstrapped on first launch). Leader is **Space**. Notable behaviors that affect
+  editing here: trailing whitespace is stripped on every save (vim-better-whitespace),
+  files use 2-space indent, and `undodir=~/.vim/undodir` must exist (created by
+  `install.sh`'s `create_vim_undo_dir`). Go uses `goimports` on save (vim-go).
+
+- **vimwiki TODO workflow** (`.vimrc`): notes live in `~/projects/todos/` as Markdown.
+  Custom functions `VimwikiFind*/Sort/MoveCompletedTasks` (mapped under `<leader>w*`) drive
+  a `- [ ]` / `- [X]` task system, including moving completed tasks into a
+  `YYYY-MM-DD-TODO.md` file. Preserve the `- [ ]` list format these functions grep for.
+
+- **`.tmux.conf`** uses **TPM** (`~/.tmux/plugins/tpm`); the `run '.../tpm/tpm'` line must
+  stay last. `tmux-continuum` auto-starts the server on boot and restores sessions, which
+  is why `.zshrc` auto-attaches on shell launch. Clipboard bindings shell out to `xclip`
+  (Linux); windows/panes are 1-indexed. `<F12>` toggles all keybindings off for nested/
+  remote sessions.
+
+- **`.gitconfig`** (public repo!) holds the *personal* defaults: Gmail identity, personal GPG
+  key, `commit.gpgsign = true`. Per-machine overrides live in the untracked
+  `~/.gitconfig.local` (template: `.gitconfig.local.example`, setup in README.rst), included
+  after the defaults. A "sign only in work repos" policy is an `includeIf "gitdir:~/projects/work/"` in
+  `~/.gitconfig.local` pointing at the tracked `git/sign-commits.gitconfig` (the old untracked
+  `~/projects/work/.gitconfig` is no longer included). Work-repo-only settings go in the untracked
+  `~/.gitconfig.work-repos`, included by the same `includeIf`. dotfiles-guide regenerates
+  `~/.gitconfig.local` but keeps everything below its marker line.
+  Never put a work identity, key id, or token into the tracked `.gitconfig`. `.gitconfig` also registers
+  `scripts/public-repo-check` as a named, config-based `pre-commit` + `pre-push` hook (not `core.hooksPath`, which would
+  silence every repo's own hooks): it scans commits and pushes to public repos for private details and blocks them. Keep
+  that script free of personal data (it reads machine/user names at run time). Merges use `diff3`
+  conflict style and `vimdiff`.
+- **GitHub auth is HTTPS + `gh` only, no SSH keys.** `.gitconfig` sets `gh auth git-credential` as
+  the github.com credential helper, rewrites `git@github.com:`/`ssh://git@github.com/` URLs to
+  HTTPS (`insteadOf`), and pins `github.com/yevgenykuz/*` to the `yevgenykuz` gh account (the
+  helper returns the token for the requested username; other repos use the active account).
+  `install.sh` calls `setup_github_auth` (and `install_gh_linux` on full Linux) instead of the
+  old `check_ssh_key`. Don't reintroduce SSH remotes or key checks. GPG is still used for signing.
+
+## Conventions
+
+- Downloads in `install.sh` (and `sdkman.sh`) go through `fetch` / `run_fetched`: HTTPS only, failing on HTTP
+  errors, to a file before anything runs - never `curl | sh`. Verify wherever the vendor allows: `verify_sha256`
+  (Go from go.dev's list, nvm pinned with its version), the gh apt key fingerprint, `pkg_verified` (Apple
+  notarization + developer team) and `app_verified` (codesign + Gatekeeper + authority). A failed check skips
+  that one install with a message; it must not abort the whole run. When bumping a pinned version, update its
+  checksum constant at the top of `install.sh`.
+- Mac-only steps (guide and install) must be gated on macOS (`IS_MAC` in the guide, the Darwin branch in
+  `install.sh`): the same repo provisions Linux machines.
+- `install.sh` runs under `set -ueE -o pipefail`. New functions must be safe under it
+  (guard optional commands, append `|| true` where a non-zero exit is acceptable, as the
+  existing functions do).
+- Keep provisioning idempotent: functions check for existing state before installing
+  (e.g. `[ ! -d ... ] && git clone ...`, version checks before downloading Go/Node).
+- `README.rst` (reStructuredText, not Markdown) documents the manual, non-scriptable setup
+  steps (macOS system prefs, SSH/GPG key creation, iTerm2 GUI settings). Update it when
+  manual steps change.
+
+## Repo hygiene
+
+- The repo is **public**. Machine-specific or employer-specific state stays out of tracked files:
+  `~/.gitconfig.local`, `~/.config/dotfiles/role`, `~/.claude/machine.md`,
+  `~/.claude/settings.machine.json`, `~/.claude/approved-dirs`, and the Slack webhook in
+  `~/.config/claude-alerts/`. `.claude/settings.local.json` is gitignored.

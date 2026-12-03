@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# claude-approve - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc).
+# Manage the folders Claude Code is allowed to work in (~/.claude/approved-dirs, enforced by dir-guard.py).
+# Run by the user only; the guard blocks Claude from editing the list.
+#
+#   claude-approve add [dir]        approve a folder and all its subfolders (default: current folder)
+#   claude-approve exclude <dir>    exclude a folder inside an approved one (exclusions always win)
+#   claude-approve remove <dir>     remove an entry (approval or exclusion)
+#   claude-approve check [dir]      is this folder allowed?
+#   claude-approve list             show effective rules
+set -euo pipefail
+
+list="${CLAUDE_DIR_GUARD_LIST:-$HOME/.claude/approved-dirs}"
+guard="$HOME/.claude/hooks/dir-guard.py"
+[ -f "$guard" ] || guard="$HOME/.dotfiles/claude/hooks/dir-guard.py"
+
+resolve() { (cd "$1" 2>/dev/null && pwd -P) || { echo "Not a folder: $1" >&2; exit 1; }; }
+pretty() { case "$1" in "$HOME") echo "~" ;; "$HOME"/*) echo "~${1#"$HOME"}" ;; *) echo "$1" ;; esac; }
+ensure_list() {
+  [ -f "$list" ] && return 0
+  mkdir -p "$(dirname "$list")"
+  printf '%s\n' "# ~/.claude/approved-dirs - the ONLY folders Claude Code may work in on this machine. Untracked." \
+    "# Enforced on every tool call by ~/.claude/hooks/dir-guard.py; Claude itself can't edit this file." \
+    "# One folder per line (covers all its subfolders); only inside \$HOME or on an external drive." \
+    "# Lines starting with ! are exclusions and always win. iCloud Drive and ~/Library/CloudStorage are" \
+    "# always excluded. Manage it with: claude-approve add|exclude|remove|check|list" > "$list"
+  chmod 600 "$list"
+}
+
+cmd="${1:-list}"
+case "$cmd" in
+  add)
+    dir="$(resolve "${2:-.}")"
+    python3 "$guard" --valid-root "$dir" || { echo "Refusing: $dir is outside \$HOME and not on an external drive" >&2; exit 1; }
+    ensure_list
+    entry="$(pretty "$dir")"
+    grep -qxF "$entry" "$list" && { echo "Already approved: $entry"; exit 0; }
+    echo "$entry" >> "$list" && echo "Approved: $entry (and all subfolders)"
+    ;;
+  exclude)
+    [ -n "${2:-}" ] || { echo "Usage: claude-approve exclude <dir>" >&2; exit 1; }
+    ensure_list
+    entry="!$(pretty "$(resolve "$2")")"
+    grep -qxF "$entry" "$list" && { echo "Already excluded: ${entry#!}"; exit 0; }
+    echo "$entry" >> "$list" && echo "Excluded: ${entry#!}"
+    ;;
+  remove)
+    [ -n "${2:-}" ] && [ -f "$list" ] || { echo "Usage: claude-approve remove <dir>" >&2; exit 1; }
+    entry="$(pretty "$(resolve "$2")")"
+    tmp="$(mktemp)"; grep -vxF -e "$entry" -e "!$entry" "$list" > "$tmp" || true
+    cat "$tmp" > "$list"; rm -f "$tmp"; echo "Removed: $entry"
+    ;;
+  check)
+    dir="$(resolve "${2:-.}")"
+    if reason="$(python3 "$guard" --check "$dir")"; then echo "Allowed: $(pretty "$dir")"; else echo "Blocked: $reason"; exit 1; fi
+    ;;
+  list) python3 "$guard" --list ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

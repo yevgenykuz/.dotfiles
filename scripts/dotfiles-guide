@@ -1,0 +1,754 @@
+#!/usr/bin/env bash
+# dotfiles-guide - guided post-install setup for a new machine (tracked in ~/.dotfiles/scripts/, on PATH via
+# .zshrc/.bashrc). install.sh offers it at the end; `install.sh --guide` runs only this.
+#
+# What it is for: everything install.sh can't do unattended - decisions, secrets and browser logins. It
+# creates the machine's UNTRACKED files (each one gets a header explaining itself):
+#   ~/.config/dotfiles/role                  personal | work               (step 1)
+#   ~/.gnupg/gpg-agent.conf                  pinentry-mac line (macOS)     (step 2)
+#   ~/.gitconfig.local                       this machine's git identity   (step 3)
+#   ~/.gitconfig.work-repos                  work-repo-only git settings   (step 3)
+#   ~/.config/claude-alerts/slack_webhook    Slack webhook URL (secret)    (step 5)
+#   ~/.claude/machine.md                     per-machine Claude notes      (step 6)
+#   ~/.claude/approved-dirs                  folders Claude may work in    (step 7, via claude-approve)
+#   /etc/pam.d/sudo_local                    Touch ID for sudo (macOS)     (step 9, via sudo)
+#   ~/.ssh/config                            Touch ID SSH key block (macOS) (step 9, appended once)
+# plus state kept by other tools: GPG keys (step 2), gh logins in the Keychain (step 4), GOPRIVATE (step 8),
+# the Touch ID SSH key in the Secure Enclave and its handle ~/.ssh/id_ecdsa_sk_rk_ssh-<host> (step 9).
+#
+# Safe to re-run: every step checks the current state first, shows what is done, and only asks about what is
+# missing. Skipped steps are listed at the end.
+#
+#   dotfiles-guide            walk through all steps
+#   dotfiles-guide --status   only show the status of every step (changes nothing)
+#   dotfiles-guide --new-ssh-key <name>   macOS: an extra Touch ID SSH key ssh-<name> for the hosts you name
+#   dotfiles-guide --security    only the read-only security check (step 10)
+#                                         (step 9 already makes the default one-per-machine key)
+set -uo pipefail
+
+DOTFILES="$HOME/.dotfiles"
+PERSONAL_GH="yevgenykuz"                       # personal GitHub account (matches .gitconfig credential routing)
+# shellcheck disable=SC2088  # literal ~ on purpose: it is a git "gitdir:" pattern, git expands it
+WORK_DIR_GLOB="~/projects/work/"               # work repos live here (for the "sign only in work repos" policy)
+ROLE_FILE="$HOME/.config/dotfiles/role"
+WEBHOOK="$HOME/.config/claude-alerts/slack_webhook"
+MACHINE_MD="$HOME/.claude/machine.md"
+APPROVED="$HOME/.claude/approved-dirs"
+APPROVE="$DOTFILES/scripts/claude-approve"
+LEGACY_WORK_GITCONFIG="$HOME/projects/work/.gitconfig"
+WORK_REPOS_CFG="$HOME/.gitconfig.work-repos"
+STATUS_ONLY=0
+[ "${1:-}" = "--status" ] && STATUS_ONLY=1
+IS_MAC=0
+[[ "$(uname -s)" == *[Dd]arwin* ]] && IS_MAC=1
+LEFT=()                                          # steps still open at the end
+TODAY="$(date +%Y-%m-%d)"
+
+# ---------------------------------------------------------------------------------------------- helpers
+bold() { printf '\e[1m%s\e[0m\n' "$*"; }
+ok()   { printf '  \e[32m✓\e[0m %s\n' "$*"; }
+todo() { printf '  \e[33m•\e[0m %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+step() { echo; bold "== $1"; }
+ask() {  # ask "question" [default y|n] -> 0 = yes
+  local q="$1" def="${2:-y}" a="" hint="[Y/n]"
+  [ "$def" = n ] && hint="[y/N]"
+  # end of input (closed or piped stdin) always means "no", never the default: no logins/keys by accident
+  read -r -p "  $q $hint " a || { echo; return 1; }
+  a="${a:-$def}"
+  [[ "$a" =~ ^[Yy] ]]
+}
+prompt() {  # prompt "question" [default] -> echoes the answer
+  local q="$1" def="${2:-}" a=""
+  if [ -n "$def" ]; then read -r -p "  $q [$def] " a || a=""; else read -r -p "  $q " a || a=""; fi
+  echo "${a:-$def}"
+}
+role() { grep -v '^#' "$ROLE_FILE" 2>/dev/null | head -1; }
+have() { command -v "$1" &>/dev/null; }
+gitg() { git config --global --includes "$@" 2>/dev/null; }   # effective global value, incl. ~/.gitconfig.local
+# "Do it now?" gate shared by all steps: returns 0 if the step should run its action.
+offer() {  # offer "<step name>" "<question>"
+  if [ $STATUS_ONLY = 1 ]; then LEFT+=("$1"); return 1; fi
+  if ask "$2"; then return 0; fi
+  LEFT+=("$1"); return 1
+}
+
+# ---------------------------------------------------------------------------------------- 1. machine role
+step_role() {
+  step "1. Machine role"
+  info "Decides the defaults below: work machines get a work git identity, a second (personal) GitHub"
+  info "account and Go private-module settings; personal machines use the public defaults from the repo."
+  if [ -n "$(role)" ]; then ok "role: $(role)  ($ROLE_FILE)"; return; fi
+  todo "role not set"
+  offer "machine role" "Set it now?" || return
+  local r
+  r="$(prompt "Is this a personal or work machine? (personal/work)" personal)"
+  [[ "$r" == "work" ]] || r="personal"
+  mkdir -p "$(dirname "$ROLE_FILE")"
+  { echo "# ~/.config/dotfiles/role - is this a 'personal' or 'work' machine? Untracked, one word below."
+    echo "# Read by dotfiles-guide to pick defaults (git identity, second GitHub account, GOPRIVATE, Slack)."
+    echo "# Written by dotfiles-guide (step 1) on $TODAY."
+    echo "$r"
+  } > "$ROLE_FILE"
+  ok "role: $r"
+}
+
+# ------------------------------------------------------------------------------------------ 2. GPG key
+gpg_keys() { gpg --list-secret-keys --keyid-format LONG --with-colons 2>/dev/null | awk -F: '$1=="sec"{print $5}'; }
+gpg_uid()  { gpg --list-secret-keys --with-colons "$1" 2>/dev/null | awk -F: '$1=="uid"{print $10; exit}'; }
+pinentry_ok() {
+  [ $IS_MAC = 0 ] && return 0
+  grep -q '^pinentry-program' "$HOME/.gnupg/gpg-agent.conf" 2>/dev/null
+}
+import_gpg_key() {  # import_gpg_key <file>: import a secret key and mark it as your own (ultimate trust)
+  local f="$1" fpr
+  gpg --import "$f" || return 1
+  # an imported key shows as [unknown] until trusted; it is your own key, so trust it ultimately
+  for fpr in $(gpg --with-colons --import-options show-only --import "$f" 2>/dev/null \
+      | awk -F: '$1=="sec"{s=1} $1=="fpr"&&s{print $10; s=0}'); do
+    echo "$fpr:6:" | gpg --import-ownertrust 2>/dev/null
+  done
+}
+step_gpg() {
+  step "2. GPG signing key"
+  info "Commits are signed with GPG (GitHub auth itself uses gh, not keys)."
+  if ! have gpg; then todo "gpg not installed (install.sh installs it)"; LEFT+=("GPG"); return; fi
+  if pinentry_ok; then
+    [ $IS_MAC = 1 ] && ok "pinentry-mac configured (passphrase prompt / Keychain)"
+  else
+    todo "pinentry-mac not configured in ~/.gnupg/gpg-agent.conf"
+    if offer "GPG pinentry" "Configure pinentry-mac now?"; then
+      local pe
+      pe="$(command -v pinentry-mac || echo /opt/homebrew/bin/pinentry-mac)"
+      mkdir -p "$HOME/.gnupg" && chmod 700 "$HOME/.gnupg"
+      { echo "# pinentry-mac: macOS passphrase dialog for GPG (can store the passphrase in the Keychain)."
+        echo "# Added by dotfiles-guide (step 2) on $TODAY. Apply changes with: gpgconf --kill gpg-agent"
+        echo "pinentry-program $pe"
+      } >> "$HOME/.gnupg/gpg-agent.conf"
+      gpgconf --kill gpg-agent 2>/dev/null || true
+      ok "pinentry-program $pe"
+    fi
+  fi
+  local keys k want
+  keys="$(gpg_keys)"
+  for k in $keys; do ok "secret key $k  $(gpg_uid "$k")"; done
+  want="$(gitg user.signingkey || true)"
+  if [ -n "$want" ] && gpg --list-secret-keys "$want" &>/dev/null; then
+    ok "git signs with $want, which is on this machine"; return
+  fi
+  if [ -n "$want" ]; then
+    todo "git is set to sign with $want, but that key is not on this machine"
+    info "Import it from a machine that has it, or create a new key (step 3 then points git at it)."
+  elif [ -z "$keys" ]; then
+    todo "no secret GPG key on this machine"
+  else
+    return  # keys exist and git doesn't name one: step 3 picks one
+  fi
+  [ $STATUS_ONLY = 1 ] && { LEFT+=("GPG key"); return; }
+  info "To import: on the machine that has the key, run"
+  info "    gpg --export-secret-keys --armor <KEYID> > key.asc"
+  info "move key.asc over (AirDrop / USB), import it here, then delete the file on both machines."
+  local choice f
+  choice="$(prompt "[i]mport a key file, [c]reate a new key, or [s]kip?" "$( [ -n "$want" ] && echo i || echo c)")"
+  case "$choice" in
+    i*)
+      f="$(prompt "Path to the exported key file:")"; f="${f/#\~/$HOME}"
+      if [ -f "$f" ] && import_gpg_key "$f"; then
+        ok "imported: $(gpg_keys | tr '\n' ' ')"
+        ask "Delete $f now (it contains your secret key)?" y && rm -f "$f" && ok "deleted $f"
+      else
+        todo "import failed or file not found"; LEFT+=("GPG key")
+      fi ;;
+    c*)
+      info "Choose RSA 4096 (or the default ECC), 1y expiry, and the email this machine commits with."
+      gpg --full-generate-key && ok "created: $(gpg_keys | tail -1)" ;;
+    *) LEFT+=("GPG key") ;;
+  esac
+}
+
+# ------------------------------------------------------------------------------------- 3. git identity
+KEEP_MARKER="# ---- your own additions below this line are kept when dotfiles-guide rewrites this file ----"
+ensure_work_repos_cfg() {  # create ~/.gitconfig.work-repos (work-only git settings) with its header, once
+  [ -f "$WORK_REPOS_CFG" ] && return 0
+  { echo "# ~/.gitconfig.work-repos - extra git settings for work repos only (anything under $WORK_DIR_GLOB). Untracked."
+    echo "# Included from ~/.gitconfig.local via includeIf \"gitdir:$WORK_DIR_GLOB\" (written by dotfiles-guide, step 3)."
+    echo "# Put work-only settings here, e.g. a global ignore list for work repos:"
+    echo "#   [core]"
+    echo "#     excludesFile = ~/projects/work/.gitignore"
+    echo "# Created by dotfiles-guide (step 3) on $TODAY."
+  } > "$WORK_REPOS_CFG"
+}
+migrate_legacy_work_gitconfig() {  # copy only core.excludesFile from the old file (never prints or copies anything else)
+  [ -f "$LEGACY_WORK_GITCONFIG" ] || return 0
+  local val
+  val="$(git config -f "$LEGACY_WORK_GITCONFIG" --get core.excludesFile 2>/dev/null || true)"
+  [ -n "$val" ] || return 0
+  if [ "$(git config -f "$WORK_REPOS_CFG" --get core.excludesFile 2>/dev/null)" = "$val" ]; then
+    ok "work ignore list already moved to ~/.gitconfig.work-repos ($val)"; return 0
+  fi
+  [ $STATUS_ONLY = 1 ] && { LEFT+=("move work excludesFile"); return 0; }
+  if ask "Move core.excludesFile = $val into ~/.gitconfig.work-repos (work repos only)?" y; then
+    ensure_work_repos_cfg
+    git config -f "$WORK_REPOS_CFG" core.excludesFile "$val" && ok "moved: core.excludesFile = $val"
+  else
+    LEFT+=("move work excludesFile")
+  fi
+}
+write_gitconfig_local() {  # write_gitconfig_local <email> <key> <always|work|never>; keeps lines below KEEP_MARKER
+  local email="$1" key="$2" policy="$3" sign=false f="$HOME/.gitconfig.local" kept="" work_repos=0
+  [ "$policy" = always ] && sign=true
+  { [ "$(role)" = work ] || [ -f "$WORK_REPOS_CFG" ]; } && work_repos=1
+  [ $work_repos = 1 ] && ensure_work_repos_cfg
+  if [ -f "$f" ]; then
+    kept="$(sed -n "/^$(printf '%s' "$KEEP_MARKER" | sed 's/[][\.*^$/]/\\&/g')\$/,\$p" "$f" | tail -n +2)"
+    cp -p "$f" "$f.bak-$(date +%Y%m%d-%H%M%S)-$$"   # PID suffix: two rewrites in one second never collide
+  fi
+  { echo "# ~/.gitconfig.local - THIS machine's git overrides. Untracked: never commit it (may hold a work identity)."
+    echo "# Included by ~/.dotfiles/.gitconfig after its public defaults, so the values here win."
+    echo "# Written by dotfiles-guide (step 3) on $TODAY; re-run the guide to change it. Hand edits go below the"
+    echo "# marker at the end, which the guide keeps (anything above it is regenerated; a backup is kept as .bak-*)."
+    echo "# Check what git uses:  git config --show-origin --get-all user.email"
+    echo "[user]"
+    echo "  email = $email"
+    [ -n "$key" ] && echo "  signingkey = $key"
+    echo "[commit]"
+    echo "  gpgsign = $sign"
+    if [ "$policy" = work ] || [ $work_repos = 1 ]; then
+      echo "# Work repos only (anything under $WORK_DIR_GLOB):"
+      echo "[includeIf \"gitdir:$WORK_DIR_GLOB\"]"
+      [ "$policy" = work ] && echo "  path = ~/.dotfiles/git/sign-commits.gitconfig   # tracked: turns on signing"
+      [ $work_repos = 1 ] && echo "  path = ~/.gitconfig.work-repos                    # untracked: work-only settings"
+    fi
+    echo
+    echo "$KEEP_MARKER"
+    [ -n "$kept" ] && echo "$kept"
+  } > "$f"
+}
+step_git() {
+  step "3. Git identity"
+  info "Public defaults live in ~/.dotfiles/.gitconfig; this machine's overrides in ~/.gitconfig.local;"
+  info "work-repo-only settings in ~/.gitconfig.work-repos."
+  local email key sign
+  email="$(gitg user.email || true)"; key="$(gitg user.signingkey || true)"; sign="$(gitg commit.gpgsign || true)"
+  info "effective (outside work repos): email=$email key=${key:-none} gpgsign=${sign:-false}"
+  # the public-repo push check is a config-based hook in .gitconfig: older git silently ignores those
+  if [[ "$(git hook list pre-push 2>/dev/null)" == *public-repo-check* ]]; then
+    ok "commits and pushes to public repos are scanned for private details (public-repo-check)"
+  else
+    todo "this git doesn't run the public-repo commit/push check (needs config-based hooks: update git)"
+    LEFT+=("public-repo push check")
+  fi
+  if [ -f "$LEGACY_WORK_GITCONFIG" ]; then
+    todo "legacy $LEGACY_WORK_GITCONFIG exists; .gitconfig no longer includes it"
+    # setting names only, with credentials in URL-style names (url."https://user:TOKEN@host/") redacted
+    info "It sets: $(git config -f "$LEGACY_WORK_GITCONFIG" --name-only --list 2>/dev/null \
+      | sed -E 's#://[^/@]*@#://<redacted>@#g' | tr '\n' ' ')"
+    migrate_legacy_work_gitconfig
+    info "Anything else you still need from it goes into ~/.gitconfig.work-repos by hand. Then revoke any"
+    info "token it contains and delete it. Work-repo signing is a choice below."
+    LEFT+=("legacy work .gitconfig")
+  fi
+  if [ -f "$WORK_REPOS_CFG" ] && [ -f "$HOME/.gitconfig.local" ] \
+      && ! grep -q 'path = ~/.gitconfig.work-repos' "$HOME/.gitconfig.local"; then
+    # shellcheck disable=SC2088  # display text
+    todo "~/.gitconfig.work-repos exists but ~/.gitconfig.local doesn't include it (rewrite below fixes that)"
+    LEFT+=("include work-repos settings")
+  fi
+  if [ -f "$HOME/.gitconfig.local" ]; then
+    # shellcheck disable=SC2088  # display text
+    ok "~/.gitconfig.local exists"
+    [ $STATUS_ONLY = 1 ] && return
+    ask "Rewrite it (hand edits below its marker line are kept, backup saved)?" n || return
+  elif [ "$(role)" != "work" ]; then
+    ok "personal machine: public defaults apply (no ~/.gitconfig.local needed)"
+    [ $STATUS_ONLY = 1 ] && return
+    ask "Create a local override anyway (other email/key, signing policy)?" n || return
+  else
+    todo "work machine without ~/.gitconfig.local (commits would use the personal identity)"
+    offer "git identity" "Create ~/.gitconfig.local now?" || return
+  fi
+  local keys def_key def_email new_email new_key policy def_policy=always
+  keys="$(have gpg && gpg_keys | tr '\n' ' ')"
+  def_key="$(gitg user.signingkey || true)"
+  [ -n "$def_key" ] && have gpg && ! gpg --list-secret-keys "$def_key" &>/dev/null && def_key=""
+  [ -z "$def_key" ] && def_key="$(echo "$keys" | awk '{print $NF}')"
+  def_email="$( [ -f "$HOME/.gitconfig.local" ] && git config -f "$HOME/.gitconfig.local" --get user.email)"
+  [ -z "$def_email" ] && [ -n "$def_key" ] && def_email="$(gpg_uid "$def_key" | sed -n 's/.*<\(.*\)>.*/\1/p')"
+  [ -n "$keys" ] && info "secret keys here: $keys"
+  new_email="$(prompt "Commit email for this machine:" "$def_email")"
+  new_key="$(prompt "GPG signing key id (empty = none):" "$def_key")"
+  if [ -z "$new_key" ]; then
+    policy=never
+  else
+    [ "$(role)" = work ] && def_policy=work
+    policy="$(prompt "Sign commits: [a]lways, [w]ork repos only ($WORK_DIR_GLOB), or [n]ever?" "${def_policy:0:1}")"
+    case "$policy" in a*) policy=always ;; w*) policy=work ;; *) policy=never ;; esac
+  fi
+  write_gitconfig_local "$new_email" "$new_key" "$policy"
+  # shellcheck disable=SC2088  # display text
+  ok "wrote ~/.gitconfig.local (signing: $policy)"
+  if [ "$policy" != never ] && ask "Test signing with $new_key in a throwaway repo now?" y; then
+    local t; t="$(mktemp -d)"
+    if git -C "$t" init -q && git -C "$t" -c commit.gpgsign=true commit -q --allow-empty -m test \
+        && [ "$(git -C "$t" log -1 --format=%G?)" = G ]; then ok "signed commit verified"
+    else todo "signing failed: check the key/passphrase (README.rst, 'GPG key')"; LEFT+=("git signing"); fi
+    rm -rf "$t"
+  fi
+}
+
+# ------------------------------------------------------------------------------------------ 4. GitHub
+gh_logins() { gh auth status --hostname github.com 2>/dev/null | sed -n 's/.*Logged in to github.com account \([^ ]*\).*/\1/p'; }
+GH_DEFAULT_SCOPES="gist read:org repo workflow"   # what `gh auth login` asks for
+gh_extra_scopes() {  # scopes of the active gh token beyond the login defaults
+  local s x out=""
+  s="$(gh auth status --hostname github.com --active 2>/dev/null | sed -n "s/.*Token scopes: //p" | head -1 | tr -d "',")"
+  for x in $s; do [[ " $GH_DEFAULT_SCOPES " == *" $x "* ]] || out="$out $x"; done
+  echo "${out# }"
+}
+step_github() {
+  step "4. GitHub (HTTPS + gh, no SSH keys)"
+  if ! have gh; then todo "gh not installed (install.sh installs it)"; LEFT+=("GitHub"); return; fi
+  local logins active
+  logins="$(gh_logins | tr '\n' ' ')"
+  if [ -n "$logins" ]; then ok "gh accounts: $logins"
+  else
+    todo "not logged in to GitHub"
+    info "Opens the browser (one-time code). Use the account this machine should use by default."
+    if offer "GitHub login" "Log in now?"; then
+      gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key || todo "login failed"
+      logins="$(gh_logins | tr '\n' ' ')"
+    fi
+  fi
+  if [ -n "$logins" ] && [ "$(role)" = "work" ] && [[ " $logins " != *" $PERSONAL_GH "* ]]; then
+    todo "personal account $PERSONAL_GH not logged in (needed for your personal repos)"
+    info "Repos under github.com/$PERSONAL_GH/ always use that account; others use the active one."
+    if offer "GitHub personal account" "Add $PERSONAL_GH now?"; then
+      active="$(gh api user --jq .login 2>/dev/null || true)"
+      gh auth login --hostname github.com --git-protocol https --web --skip-ssh-key || todo "login failed"
+      if [ -n "$active" ]; then
+        gh auth switch --hostname github.com --user "$active" && ok "active account back to $active"
+      fi
+    fi
+  fi
+  if [ -n "$logins" ]; then
+    local u
+    u="$(printf 'url=https://github.com/%s/x.git\n\n' "$PERSONAL_GH" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
+      | sed -n 's/^username=//p')"
+    [ "$u" = "$PERSONAL_GH" ] && ok "personal repos authenticate as $PERSONAL_GH"
+    local key; key="$(gitg user.signingkey || true)"
+    if [ -n "$key" ] && [ $STATUS_ONLY = 0 ] && ask "Upload GPG key $key to the active GitHub account (shows 'Verified')?" n; then
+      # no --title: GitHub's public API shows a GPG key's title, and a machine name doesn't belong there
+      gh auth refresh --hostname github.com --scopes write:gpg_key \
+        && gpg --armor --export "$key" | gh gpg-key add - && ok "GPG key uploaded"
+      info "The upload needed the write:gpg_key scope; it shouldn't stay on the token."
+      ask "Drop write:gpg_key again now (browser, one-time code)?" y \
+        && gh auth refresh --hostname github.com --remove-scopes write:gpg_key && ok "write:gpg_key dropped"
+    fi
+    # least privilege: anything beyond gh's login defaults was added for a one-off job (key upload, ...)
+    local extra; extra="$(gh_extra_scopes)"
+    if [ -z "$extra" ]; then ok "gh token scopes: login defaults only ($GH_DEFAULT_SCOPES)"
+    else
+      todo "gh token has extra scopes: $extra"
+      info "Each one lets anything that reads the token do more on your account (e.g. admin:gpg_key: replace keys)."
+      offer "gh token scopes" "Remove them now (browser, one-time code)?" \
+        && gh auth refresh --hostname github.com --remove-scopes "$(echo "$extra" | tr ' ' ',')" && ok "removed"
+    fi
+  fi
+  # id_*_sk_rk_* files are handles to Touch ID keys (step 9), not old SSH keys
+  if [ -n "$(find "$HOME/.ssh" -maxdepth 1 -name 'id_*' ! -name 'id_*_sk_rk_*' 2>/dev/null)" ]; then
+    todo "SSH key files found in ~/.ssh: no longer used for GitHub; see README.rst 'Migrating an existing machine off SSH keys'"
+  fi
+}
+
+# ---------------------------------------------------------------------------- 5. Claude Code + Slack
+send_test() { "$HOME/.config/claude-alerts/notify.sh" "dotfiles-guide test from $(hostname -s)" && ok "sent - check the channel"; }
+step_claude() {
+  step "5. Claude Code and Slack alerts"
+  if have claude || [ -x "$HOME/.local/bin/claude" ]; then ok "Claude Code installed"
+  else todo "Claude Code not installed (install.sh: install_claude_code)"; LEFT+=("Claude Code install"); fi
+  if [ -L "$HOME/.claude/CLAUDE.md" ] && [ -f "$HOME/.claude/hooks/dir-guard.py" ] && [ -f "$HOME/.claude/settings.json" ]; then
+    ok "baseline config applied (CLAUDE.md, settings.json, hooks)"
+  else
+    todo "baseline config not applied"
+    offer "Claude config" "Apply it now (bash install.sh --claude-only)?" && bash "$DOTFILES/install.sh" --claude-only
+  fi
+  info "Log in once by running 'claude' and following the prompt (Pro/Max on personal, org account on work)."
+  if grep -q '^https://' "$WEBHOOK" 2>/dev/null; then
+    ok "Slack webhook configured ($(stat -c '%a' "$WEBHOOK" 2>/dev/null || stat -f '%Lp' "$WEBHOOK") perms)"
+    [ $STATUS_ONLY = 1 ] && return
+    ask "Send a test message?" n && send_test
+    return
+  fi
+  todo "no Slack webhook: Claude can't reach your phone"
+  info "Use the $( [ "$(role)" = work ] && echo WORK || echo PERSONAL ) Slack workspace. In Slack: api.slack.com/apps > Create New App >"
+  info "From scratch > pick the workspace > Incoming Webhooks > On > Add New Webhook > pick your private"
+  info "channel > copy the https://hooks.slack.com/... URL. The URL is a secret; it is stored only in"
+  info "$WEBHOOK (mode 600) and never printed."
+  offer "Slack webhook" "Paste the webhook URL now?" || return
+  local url="" workspace
+  read -r -s -p "  Webhook URL (hidden): " url || url=""; echo
+  url="$(printf '%s' "$url" | tr -d '[:space:]')"
+  if [[ "$url" != https://hooks.slack.com/* ]]; then todo "not a Slack webhook URL, skipped"; LEFT+=("Slack webhook"); return; fi
+  workspace="$( [ "$(role)" = work ] && echo work || echo personal )"
+  mkdir -p "$(dirname "$WEBHOOK")" && chmod 700 "$(dirname "$WEBHOOK")"
+  (umask 077
+   { echo "# ~/.config/claude-alerts/slack_webhook - SECRET. Untracked, mode 600: never commit, print or share it."
+     echo "# Slack incoming-webhook URL of the private alerts channel in the $workspace Slack workspace."
+     echo "# Read by notify.sh (first https:// line). Written by dotfiles-guide (step 5) on $TODAY."
+     echo "$url"
+   } > "$WEBHOOK")
+  ok "saved"
+  ask "Send a test message?" y && send_test
+}
+
+# ------------------------------------------------------------------------ 6. Claude notes for this machine
+machine_md_filled() { grep -q '^- ' "$MACHINE_MD" 2>/dev/null; }
+step_machine_notes() {
+  step "6. Claude notes for this machine (~/.claude/machine.md)"
+  info "Imported by the shared ~/.claude/CLAUDE.md. For instructions that must not go into the public repo"
+  info "(employer, work-only exceptions, which Slack workspace alerts go to)."
+  if machine_md_filled; then
+    ok "machine.md has notes:"; grep '^- ' "$MACHINE_MD" | sed 's/^/      /'
+    [ $STATUS_ONLY = 1 ] && return
+    ask "Rewrite them?" n || return
+  else
+    todo "no notes yet"
+    offer "Claude machine notes" "Write them now?" || return
+  fi
+  local desc app slack def_desc="Personal machine."
+  [ "$(role)" = work ] && def_desc="Work laptop. Work repos live under ~/projects/work/."
+  desc="$(prompt "One-line description of this machine:" "$def_desc")"
+  app=""
+  [ "$(role)" = work ] && app="$(prompt "GitHub App that work projects commit through (empty = none):")"
+  slack="$( [ "$(role)" = work ] && echo work || echo personal )"
+  mkdir -p "$(dirname "$MACHINE_MD")"
+  { echo "# This machine"
+    echo
+    echo "<!-- ~/.claude/machine.md - per-machine Claude Code instructions. Untracked (never in the public repo)."
+    echo "     Imported at the end of ~/.claude/CLAUDE.md (shared, from ~/.dotfiles/claude/CLAUDE.md)."
+    echo "     Written by dotfiles-guide (step 6) on $TODAY; edit freely or re-run the guide. -->"
+    echo
+    echo "- $desc"
+    echo "- Slack alerts (notify.sh) on this machine go to my $slack Slack workspace."
+    [ -n "$app" ] && echo "- Exception to the commit rules: work projects that commit through the $app GitHub App follow that project's setup."
+  } > "$MACHINE_MD"
+  ok "wrote $MACHINE_MD"
+}
+
+# -------------------------------------------------------------------------- 7. Claude approved folders
+synced_by_icloud() {  # macOS "Desktop & Documents" in iCloud leaves File Provider attributes on these folders
+  [ $IS_MAC = 1 ] && xattr "$1" 2>/dev/null | grep -q 'com.apple.file-provider-domain-id'
+}
+step_folders() {
+  step "7. Folders Claude may work in"
+  info "Claude can only work inside approved folders (and their subfolders); never above \$HOME except"
+  info "approved external drives. iCloud Drive and ~/Library/CloudStorage are always blocked."
+  local d
+  for d in "$HOME/Desktop" "$HOME/Documents"; do
+    synced_by_icloud "$d" && info "$d looks iCloud-synced: don't approve it."
+  done
+  if grep -Eqv '^[[:space:]]*(#|!|$)' "$APPROVED" 2>/dev/null; then
+    ok "approved folders:"; grep -Ev '^[[:space:]]*(#|$)' "$APPROVED" | sed 's/^/      /'
+    [ $STATUS_ONLY = 1 ] && return
+    ask "Add more folders?" n || return
+  else
+    todo "no approved folders: Claude can't use any tool yet"
+    offer "Claude folders" "Choose folders now?" || return
+    for d in "$HOME/.dotfiles" "$HOME/projects"; do
+      [ -d "$d" ] && ask "Approve $d (and all subfolders)?" y && "$APPROVE" add "$d"
+    done
+  fi
+  while :; do
+    d="$(prompt "Another folder to approve (path, e.g. /Volumes/<drive>/work; empty = done):")"
+    [ -z "$d" ] && break
+    "$APPROVE" add "${d/#\~/$HOME}" || true
+  done
+  while :; do
+    d="$(prompt "A subfolder to EXCLUDE inside an approved one (empty = done):")"
+    [ -z "$d" ] && break
+    "$APPROVE" exclude "${d/#\~/$HOME}" || true
+  done
+  "$APPROVE" list
+}
+
+# ------------------------------------------------------------------------- 8. Go private modules (work)
+step_go() {
+  [ "$(role)" = "work" ] || return 0
+  step "8. Go private modules (work)"
+  info "Go fetches private modules with git, so the gh login is enough: no token in any config file."
+  info "GOPRIVATE keeps private module names away from the public Go proxy and checksum database."
+  if ! have go; then todo "go not installed"; return; fi
+  local gp; gp="$(go env GOPRIVATE)"
+  if [ -n "$gp" ]; then ok "GOPRIVATE=$gp"; return; fi
+  todo "GOPRIVATE not set"
+  offer "GOPRIVATE" "Set it now?" || return
+  gp="$(prompt "Private module patterns, comma separated (e.g. github.com/<work-org>/*):")"
+  [ -n "$gp" ] && go env -w GOPRIVATE="$gp" && ok "GOPRIVATE=$gp (saved in go env, not in dotfiles)"
+}
+
+# ------------------------------------------------------------------------------------ 9. Touch ID (macOS)
+# sudo: /etc/pam.d/sudo_local (survives macOS updates) with pam_tid + pam_reattach (so it works inside tmux too).
+# SSH: a key created in the Secure Enclave by macOS itself (sc_auth), non-exportable, Touch ID on every use; ssh
+# reaches it through /usr/lib/ssh-keychain.dylib. Its certificate's "Valid To" date doesn't matter for SSH.
+SUDO_LOCAL="/etc/pam.d/sudo_local"
+SSH_KEY_LABEL="ssh-$(hostname -s)"
+SSH_KEY_HANDLE="$HOME/.ssh/id_ecdsa_sk_rk_$SSH_KEY_LABEL"   # a handle to the key in the Secure Enclave, not the key
+SSH_SK_LIB="/usr/lib/ssh-keychain.dylib"
+SSH_CFG="$HOME/.ssh/config"
+SSH_CFG_MARK="# dotfiles-guide: Touch ID SSH key"
+
+reattach_so() { echo "$(brew --prefix 2>/dev/null || echo /opt/homebrew)/lib/pam/pam_reattach.so"; }
+sudo_touchid_ok() {  # pam_tid on, and the pam_reattach module it names exists
+  local so
+  grep -Eq '^[[:space:]]*auth[[:space:]].*pam_tid\.so' "$SUDO_LOCAL" 2>/dev/null || return 1
+  so="$(awk '/^[[:space:]]*auth/ && /pam_reattach\.so/ {print $3; exit}' "$SUDO_LOCAL")"
+  [ -n "$so" ] && [ -e "$so" ]
+}
+write_sudo_local() {
+  local so; so="$(reattach_so)"
+  if [ ! -e "$so" ]; then todo "pam-reattach not installed (install.sh installs it: brew install pam-reattach)"; return 1; fi
+  info "macOS may ask whether your terminal may 'administer your computer': Allow (needed to write /etc/pam.d)."
+  if [ -e "$SUDO_LOCAL" ]; then
+    sudo cp -p "$SUDO_LOCAL" "$SUDO_LOCAL.bak-$TODAY" && info "backed up the old file to $SUDO_LOCAL.bak-$TODAY"
+  fi
+  sudo tee "$SUDO_LOCAL" >/dev/null <<EOF || return 1
+# $SUDO_LOCAL - written by ~/.dotfiles/scripts/dotfiles-guide (step 9) on $TODAY.
+# Touch ID / Apple Watch for sudo, also inside tmux (pam_reattach). Your password still works: cancel the dialog.
+# Included by /etc/pam.d/sudo and kept across macOS updates. Undo: sudo rm $SUDO_LOCAL
+auth       optional       $so ignore_ssh
+auth       sufficient     pam_tid.so
+EOF
+  ok "Touch ID for sudo on. Test in a new tab: sudo -k; sudo true"
+}
+ssh_key_in_enclave() {  # the bio-protected key labelled $SSH_KEY_LABEL exists
+  # output captured first: with pipefail, sc_auth's exit code would decide a pipeline, not awk's
+  awk -v l="$SSH_KEY_LABEL" '$3 == "bio" && $4 == l {f=1} END {exit !f}' <<<"$(sc_auth list-ctk-identities 2>/dev/null)"
+}
+create_ssh_key() {
+  local tmp
+  if ! ssh_key_in_enclave; then
+    sc_auth create-ctk-identity -l "$SSH_KEY_LABEL" -k p-256-ne -t bio || { todo "creating the key failed"; return 1; }
+  fi
+  # ssh-keygen -K writes a handle for every key in the Secure Enclave: do it in a temp folder, keep only ours.
+  info "If asked for a PIN, just press Enter: Touch ID protects this key, it has no PIN."
+  tmp="$(mktemp -d)"
+  (cd "$tmp" && ssh-keygen -w "$SSH_SK_LIB" -K -N "") || { rm -rf "$tmp"; todo "exporting the key handle failed"; return 1; }
+  mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+  if [ ! -f "$tmp/$(basename "$SSH_KEY_HANDLE")" ]; then rm -rf "$tmp"; todo "no handle for $SSH_KEY_LABEL was exported"; return 1; fi
+  install -m 600 "$tmp/$(basename "$SSH_KEY_HANDLE")" "$SSH_KEY_HANDLE"
+  install -m 644 "$tmp/$(basename "$SSH_KEY_HANDLE").pub" "$SSH_KEY_HANDLE.pub"
+  rm -rf "$tmp"
+  ok "SSH key $SSH_KEY_LABEL created"
+}
+step_touchid() {
+  [ $IS_MAC = 1 ] || return 0
+  step "9. Touch ID (macOS)"
+  info "Touch ID (or your Apple Watch) for sudo, and an SSH key that needs Touch ID. GPG keeps using the Keychain."
+  if sudo_touchid_ok; then ok "Touch ID for sudo ($SUDO_LOCAL)"
+  else
+    todo "Touch ID for sudo not set up"
+    offer "Touch ID for sudo" "Set it up now (asks for your password once)?" && write_sudo_local
+  fi
+
+  # sc_auth with no arguments prints its usage but exits 2, so test the text, not a pipeline (pipefail)
+  if [[ "$(sc_auth 2>&1)" != *create-ctk-identity* ]]; then
+    info "Touch ID SSH keys need macOS 26 (Tahoe) or later: skipped."; return 0
+  fi
+  if ssh_key_in_enclave && [ -f "$SSH_KEY_HANDLE.pub" ]; then
+    ok "SSH key $SSH_KEY_LABEL: $(ssh-keygen -lf "$SSH_KEY_HANDLE.pub" 2>/dev/null | awk '{print $2}')"
+  else
+    todo "no Touch ID SSH key ($SSH_KEY_LABEL)"
+    info "Created inside this Mac's Secure Enclave: it can't be copied off, so each machine gets its own key."
+    offer "Touch ID SSH key" "Create it now (asks for Touch ID)?" && create_ssh_key
+  fi
+  if [ -f "$SSH_KEY_HANDLE.pub" ]; then
+    if grep -qF "$SSH_CFG_MARK" "$SSH_CFG" 2>/dev/null; then ok "SSH config uses it (~/.ssh/config)"
+    else
+      todo "SSH config (~/.ssh/config) doesn't use the Touch ID key yet"
+      if offer "SSH config" "Add it to ~/.ssh/config (for all hosts)?"; then
+        { [ -s "$SSH_CFG" ] && echo
+          echo "$SSH_CFG_MARK (added $TODAY)."     # two lines: stays within the editor's 100 columns
+          echo "# The key lives in the Secure Enclave; see README.rst 'Touch ID'."
+          echo "Host *"
+          echo "  SecurityKeyProvider $SSH_SK_LIB"
+          echo "  IdentityFile ~/.ssh/$(basename "$SSH_KEY_HANDLE")"
+        } >> "$SSH_CFG" && chmod 600 "$SSH_CFG" && ok "added to ~/.ssh/config"
+      fi
+    fi
+    [ $STATUS_ONLY = 1 ] || info "Public key for servers' ~/.ssh/authorized_keys: $(cat "$SSH_KEY_HANDLE.pub")"
+  fi
+}
+
+# --------------------------------------------------------------------------- 10. Security check (read only)
+# Reports only, never changes anything; each open item says how to fix it. Also: dotfiles-guide --security.
+SEC_OPEN=0
+sec_todo() { todo "$1"; [ -n "${2:-}" ] && info "fix: $2"; SEC_OPEN=$((SEC_OPEN + 1)); }
+perm() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1" 2>/dev/null; }   # macOS / Linux
+mac_security() {
+  local out port name listening
+  if [[ "$(fdesetup status 2>/dev/null)" == *"FileVault is On"* ]]; then ok "FileVault: on"
+  else sec_todo "FileVault (disk encryption) is off" "System Settings > Privacy & Security > FileVault"; fi
+  out="$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null)"
+  if [[ "$out" == *enabled* ]]; then ok "firewall: on"
+  else sec_todo "firewall is off" "System Settings > Network > Firewall"; fi
+  out="$(/usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode 2>/dev/null)"
+  if [[ "$out" == *" on"* ]]; then ok "firewall stealth mode: on"
+  else sec_todo "firewall stealth mode is off (the Mac answers network probes)" \
+    "System Settings > Network > Firewall > Options > Enable stealth mode"; fi
+  if [[ "$(csrutil status 2>/dev/null)" == *enabled* ]]; then ok "System Integrity Protection: on"
+  else sec_todo "System Integrity Protection is off" "Recovery mode > Terminal: csrutil enable"; fi
+  if [[ "$(spctl --status 2>/dev/null)" == *"assessments enabled"* ]]; then ok "Gatekeeper: on"
+  else sec_todo "Gatekeeper is off" "sudo spctl --global-enable"; fi
+  listening="$(netstat -an -p tcp 2>/dev/null | awk '$NF == "LISTEN" {n = split($4, a, "."); print a[n]}' | sort -u)"
+  out=""
+  for port in 22:"Remote Login (SSH)" 5900:"Screen Sharing" 3283:"Remote Management" 445:"File Sharing" 548:"AFP"; do
+    name="${port#*:}"; port="${port%%:*}"
+    grep -qx "$port" <<<"$listening" && out="$out, $name"
+  done
+  if [ -z "$out" ]; then ok "no remote-access services listening"
+  else sec_todo "remote access on: ${out#, }" "System Settings > General > Sharing (turn off what you don't use)"; fi
+  out="$(defaults read /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall 2>/dev/null)"
+  if [ "$out" = 0 ]; then sec_todo "automatic security responses / system files updates are off" \
+    "System Settings > General > Software Update > Automatic Updates"
+  else ok "automatic security updates: on"; fi
+  out="$(sysadminctl -screenLock status 2>&1 | sed -n 's/.*screenLock delay is //p')"
+  # up to a minute of grace is a deliberate choice (brief auto-locks); longer, or no password at all, is flagged
+  case "$out" in
+    immediate*|"0 seconds"*) ok "password right after sleep / screen saver" ;;
+    "") info "screen lock delay: unknown" ;;
+    *" seconds"*)
+      if [ "${out%% *}" -le 60 ] 2>/dev/null; then ok "password after sleep / screen saver: $out (short grace period)"
+      else sec_todo "password required only after: $out" \
+        "System Settings > Lock Screen > Require password after screen saver begins...: 1 minute or less"; fi ;;
+    *) sec_todo "screen lock: $out" \
+         "System Settings > Lock Screen > Require password after screen saver begins...: 1 minute or less" ;;
+  esac
+  if [ "$(defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled 2>/dev/null)" = 1 ]; then
+    sec_todo "guest account is on" "System Settings > Users & Groups > Guest User"
+  else ok "guest account: off"; fi
+  if defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser &>/dev/null; then
+    sec_todo "automatic login is on (FileVault doesn't protect a logged-in Mac)" \
+      "System Settings > Users & Groups > Automatically log in as: Off"
+  else ok "automatic login: off"; fi
+}
+ssh_hygiene() {  # client side, all OSes
+  local f p eff
+  [ -d "$HOME/.ssh" ] || { ok "SSH: no ~/.ssh"; return; }
+  p="$(perm "$HOME/.ssh")"
+  if [ "$p" = 700 ]; then ok "SSH: ~/.ssh is private (700)"
+  else sec_todo "SSH: ~/.ssh is $p" "chmod 700 ~/.ssh"; fi
+  for f in "$HOME"/.ssh/id_* "$HOME/.ssh/config"; do
+    [ -f "$f" ] || continue
+    case "$f" in *.pub) continue ;; esac
+    p="$(perm "$f")"
+    [[ "$p" =~ ^[0-7]00$ ]] || sec_todo "SSH: $(basename "$f") is readable by others ($p)" "chmod 600 ~/.ssh/$(basename "$f")"
+  done
+  eff="$(ssh -G any-host.invalid 2>/dev/null)"     # effective settings for a host with no own block
+  if grep -qix 'forwardagent yes' <<<"$eff"; then
+    sec_todo "SSH: agent forwarding is on for all hosts (any server you log in to can use your keys)" \
+      "remove 'ForwardAgent yes' from the 'Host *' part of ~/.ssh/config; use ssh -A per host when needed"
+  else ok "SSH: no agent forwarding for all hosts"; fi
+  if grep -qiE '^stricthostkeychecking (no|false|off)$' <<<"$eff"; then
+    sec_todo "SSH: host key checking is off (no warning when a server's key changes)" \
+      "remove 'StrictHostKeyChecking no' from ~/.ssh/config"
+  else ok "SSH: host keys are checked"; fi
+  if grep -qiE '^[[:space:]]*forwardagent[[:space:]]+yes' "$HOME/.ssh/config" 2>/dev/null; then
+    info "note: ~/.ssh/config forwards your agent to some hosts; keep that to servers you trust"
+  fi
+  grep -qix 'hashknownhosts yes' <<<"$eff" || info "tip: 'HashKnownHosts yes' in ~/.ssh/config hides host names in known_hosts"
+}
+history_hygiene() {
+  if grep -q 'HIST_IGNORE_SPACE' "$HOME/.zshrc" 2>/dev/null; then ok "zsh: commands starting with a space aren't saved"
+  else sec_todo "zsh saves every command in ~/.zsh_history" "re-link ~/.zshrc from the dotfiles (setopt HIST_IGNORE_SPACE)"; fi
+  info "To keep a secret out of shell history, start the command with a space."
+}
+local_secrets() {  # credentials left in shell history and Claude Code's local data (values are masked)
+  local targets=() f out
+  for f in "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME"/.claude/*; do
+    [ -e "$f" ] || continue
+    case "$(basename "$f")" in   # skip config, and where Claude Code keeps its own login on Linux
+      settings*.json|.credentials.json|approved-dirs|hooks|CLAUDE.md|machine.md|statusline.sh) continue ;;
+    esac
+    targets+=("$f")
+  done
+  [ ${#targets[@]} -gt 0 ] || return 0
+  if out="$("$DOTFILES/scripts/secret-scan" --files "${targets[@]}")"; then
+    ok "no credentials found in shell history or Claude Code's transcripts and caches"
+  else
+    sec_todo "credentials found in local files (values masked):" \
+      "rotate any that are real, then delete the line, or the transcript (~/.claude/projects/<project>/<session>.jsonl)"
+    echo "$out" | sed "s#$HOME#~#g"
+  fi
+}
+step_security() {
+  step "10. Security check (read only)"
+  info "Reports only; nothing is changed."
+  [ $IS_MAC = 1 ] && mac_security
+  ssh_hygiene
+  history_hygiene
+  local_secrets
+  [ $SEC_OPEN -eq 0 ] || LEFT+=("security check ($SEC_OPEN)")
+}
+
+# ------------------------------------------------------------------------------------ 11. manual steps
+step_manual() {
+  step "11. Manual steps (README.rst)"
+  if [ $IS_MAC = 1 ]; then
+    info "- 'Appendix: MacOS': system settings, Finder, iTerm2 profile import (~/.dotfiles/.local/iterm2-profiles)"
+    info "- iTerm2 default window arrangement"
+  else
+    info "- 'Appendix: Linux Mint': keyboard layouts, preferred apps, applets"
+  fi
+  info "- Run 'claude' once to log in; reboot to apply shell/tmux changes"
+}
+
+# --------------------------------------------------------- --new-ssh-key <name>: an extra Touch ID SSH key
+# The default stays one key per machine (step 9, ssh-<hostname>, used for all hosts). This makes another one,
+# ssh-<name>, and adds it to ~/.ssh/config only for the hosts you name, above step 9's "Host *" block.
+new_ssh_key() {
+  local name="${1:-}" hosts blk base tmp
+  if [ $IS_MAC = 0 ] || [[ "$(sc_auth 2>&1)" != *create-ctk-identity* ]]; then
+    echo "Touch ID SSH keys need macOS 26 (Tahoe) or later."; return 1
+  fi
+  if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Usage: dotfiles-guide --new-ssh-key <name>   (letters, digits, . _ - ; the key is labelled ssh-<name>)"
+    return 1
+  fi
+  SSH_KEY_LABEL="ssh-${name#ssh-}"
+  SSH_KEY_HANDLE="$HOME/.ssh/id_ecdsa_sk_rk_$SSH_KEY_LABEL"
+  base="$(basename "$SSH_KEY_HANDLE")"
+  step "New Touch ID SSH key: $SSH_KEY_LABEL"
+  if ssh_key_in_enclave && [ -f "$SSH_KEY_HANDLE.pub" ]; then ok "already exists: $SSH_KEY_HANDLE.pub"
+  else create_ssh_key || return 1
+  fi
+  info "Public key for servers' ~/.ssh/authorized_keys: $(cat "$SSH_KEY_HANDLE.pub")"
+  if grep -qF "IdentityFile ~/.ssh/$base" "$SSH_CFG" 2>/dev/null; then ok "SSH config already uses it"; return 0; fi
+  hosts="$(prompt "Which hosts should use it? ssh Host patterns, e.g. *.example.com host2 (empty = none yet):")"
+  if [ -z "$hosts" ]; then
+    info "Not added to ~/.ssh/config. Use it once with: ssh -o SecurityKeyProvider=$SSH_SK_LIB -i $SSH_KEY_HANDLE <host>"
+    info "Or run this again to add hosts later."
+    return 0
+  fi
+  blk="$(printf '%s\n' "# dotfiles-guide --new-ssh-key (added $TODAY): Touch ID SSH key $SSH_KEY_LABEL" \
+    "Host $hosts" "  SecurityKeyProvider $SSH_SK_LIB" "  IdentityFile ~/.ssh/$base" "")"
+  mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && touch "$SSH_CFG"
+  tmp="$(mktemp)"
+  # ssh uses the first value it finds, so the block goes above step 9's "Host *" block (else at the end)
+  if grep -qF "$SSH_CFG_MARK" "$SSH_CFG"; then
+    BLK="$blk" MARK="$SSH_CFG_MARK" awk 'index($0, ENVIRON["MARK"]) == 1 && !d {print ENVIRON["BLK"]; print ""; d = 1} {print}' \
+      "$SSH_CFG" > "$tmp"
+  else
+    { cat "$SSH_CFG"; [ -s "$SSH_CFG" ] && echo; echo "$blk"; } > "$tmp"
+  fi
+  install -m 600 "$tmp" "$SSH_CFG" && rm -f "$tmp" && ok "added to ~/.ssh/config for: $hosts"
+}
+
+# --------------------------------------------------------------------------------------------------- main
+if [ "${1:-}" = "--new-ssh-key" ]; then new_ssh_key "${2:-}"; exit $?; fi
+if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
+bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
+info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"
+step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_manual
+echo
+if [ ${#LEFT[@]} -eq 0 ]; then bold "All steps done."
+else bold "Still open: $(IFS=,; echo "${LEFT[*]}" | sed 's/,/, /g')"; info "Run dotfiles-guide again when ready."; fi

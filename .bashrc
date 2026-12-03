@@ -1,3 +1,7 @@
+# ~/.dotfiles/.bashrc -> symlinked to ~/.bashrc by install.sh (create_links). Tracked.
+# What it is for: bash config for contexts that don't run zsh (zsh + .zshrc is the main shell). A lighter
+# mirror of .zshrc: PATH (incl. ~/.dotfiles/scripts and ~/.local/bin), aliases, nvm. macOS vs Linux via uname.
+#
 # ~/.bashrc: executed by bash(1) for non-login shells.
 # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
 # for examples
@@ -191,6 +195,9 @@ export PS1="\[\e[00;32m\]\u\[\e[0m\]\[\e[00;37m\]@\h:\
 
 # Add local custom scripts to PATH:
 export PATH="$HOME/.dotfiles/scripts:$PATH"
+
+# Add .local/bin where claude is installed to PATH:
+export PATH="$HOME/.local/bin:$PATH"
 
 # Install Ruby Gems to ~/gems
 export GEM_HOME="$HOME/gems"

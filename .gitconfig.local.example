@@ -1,0 +1,17 @@
+# ~/.dotfiles/.gitconfig.local.example - tracked template for ~/.gitconfig.local (untracked, per machine).
+# What it is for: this machine's git identity and signing policy. ~/.dotfiles/.gitconfig includes
+# ~/.gitconfig.local after its public defaults, so anything set there wins.
+# Normally dotfiles-guide (step 3) writes ~/.gitconfig.local for you; to do it by hand:
+#   cp ~/.dotfiles/.gitconfig.local.example ~/.gitconfig.local   # then edit
+#
+# Find your key id with: gpg --list-secret-keys --keyid-format LONG
+[user]
+  email = you@example.com
+  signingkey = <GPG_KEY_ID>
+[commit]
+  gpgsign = true
+# Optional, work repos only (anything under ~/projects/work/): signing (set gpgsign = false above) and/or
+# work-only settings kept in the untracked ~/.gitconfig.work-repos (e.g. core.excludesFile):
+# [includeIf "gitdir:~/projects/work/"]
+#   path = ~/.dotfiles/git/sign-commits.gitconfig
+#   path = ~/.gitconfig.work-repos

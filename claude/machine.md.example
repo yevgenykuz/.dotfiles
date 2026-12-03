@@ -1,0 +1,9 @@
+# This machine
+
+<!-- ~/.dotfiles/claude/machine.md.example - tracked template. install.sh copies it once to ~/.claude/machine.md
+     (untracked); dotfiles-guide (step 6) then fills in the notes.
+     ~/.claude/machine.md: per-machine Claude instructions, imported at the end of ~/.claude/CLAUDE.md.
+     Put anything here that must not go into the public dotfiles repo. Examples:
+     - "Work laptop. Work repos live under ~/projects/work/."
+     - "Exception to the commit rules: <work project> commits through the <name> GitHub App."
+     - "Slack alerts on this machine go to the <work|personal> workspace." -->

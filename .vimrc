@@ -1,3 +1,8 @@
+" ~/.dotfiles/.vimrc -> symlinked to ~/.vimrc by install.sh (create_links). Tracked.
+" What it is for: vim config in folded sections ({{{ }}}): plugins (vim-plug, auto-installed), editing
+" behavior (2-space indent, trailing whitespace stripped on save), language support, and the vimwiki TODO
+" workflow in ~/projects/todos/. Leader is Space. undodir ~/.vim/undodir is created by install.sh.
+
 " Plugins using Plug ---------------------------------------------------------------------------{{{
 " Install vim-plug plugin manager
 if empty(glob('~/.vim/autoload/plug.vim'))

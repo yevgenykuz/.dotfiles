@@ -1,0 +1,71 @@
+{
+  "_comment": "Baseline Claude Code user settings. install.sh merges: existing ~/.claude/settings.json <- this file <- ~/.claude/settings.machine.json (later wins; permission lists are unioned; hooks merge by matcher). Keys starting with _ are merge directives and are not written.",
+  "_remove": ["skipDangerousModePermissionPrompt", "includeCoAuthoredBy"],
+  "model": "opus",
+  "theme": "dark",
+  "cleanupPeriodDays": 180,
+  "enableAllProjectMcpServers": false,
+  "feedbackSurveyRate": 0,
+  "feedbackDrafts": "off",
+  "autoDreamEnabled": false,
+  "statusLine": {
+    "type": "command",
+    "command": "~/.claude/statusline.sh",
+    "refreshInterval": 60
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.aws/credentials)",
+      "Read(~/.config/claude-alerts/slack_webhook)",
+      "Read(~/.gitconfig.local)",
+      "Read(**/.env)"
+    ],
+    "ask": [
+      "Read(~/.config/gh/**)",
+      "Read(~/.kube/**)",
+      "Read(~/.docker/config.json)",
+      "Read(~/.npmrc)",
+      "Read(~/.netrc)",
+      "Read(~/.aws/config)",
+      "Bash(gh auth token)",
+      "Bash(gh auth token *)",
+      "Bash(security find-generic-password *)",
+      "Bash(security find-internet-password *)",
+      "Bash(security dump-keychain *)",
+      "Bash(kubectl config view --raw*)",
+      "Bash(kubectl config view * --raw*)",
+      "Bash(aws configure export-credentials*)",
+      "Bash(aws configure get *)",
+      "Bash(aws sts get-session-token*)",
+      "Bash(docker login *)",
+      "Bash(git push *)",
+      "Bash(rm -rf *)",
+      "Bash(kubectl delete *)",
+      "Bash(helm uninstall *)",
+      "Bash(terraform apply *)",
+      "Bash(terraform destroy *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/dir-guard.py" }]
+      }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
+      { "matcher": "elicitation_dialog", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
+      { "matcher": "elicitation_url_dialog", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
+      { "matcher": "agent_needs_input", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] }
+    ]
+  }
+}

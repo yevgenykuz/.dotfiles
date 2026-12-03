@@ -1,0 +1,54 @@
+# Personal instructions (all projects on this machine)
+
+<!-- Shared via ~/.dotfiles/claude/CLAUDE.md (symlinked to ~/.claude/CLAUDE.md). This repo is public:
+     machine- or employer-specific instructions go in ~/.claude/machine.md, imported at the bottom. -->
+
+## Commits and PRs
+- Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
+  trailer, no "Generated with Claude Code" line (also turned off in `~/.claude/settings.json`).
+- Exception: a project that says it commits through a GitHub App follows that project's setup.
+
+## Before pushing to a public repository
+Before any push or PR to a public repository (check with `gh repo view --json visibility`; if unsure, treat it
+as public), whether I push or you do, review everything the push would publish, then report before it goes out:
+- Review the outgoing commits one by one (`git log -p @{u}..` or against the target branch): diffs, commit
+  messages and new files. The history gets published too, not just the final files.
+- Look for anything that identifies or helps reach my machines, networks or accounts (work or personal):
+  machine names and hostnames, usernames and home paths, internal IPs, domains and hosts, employer, customer or
+  work-account names, OS, hardware and version details of a specific machine, key IDs and fingerprints, public
+  keys, tokens, webhooks, passwords, and paths to where secrets are kept. Check your own files and notes too.
+- Already public on purpose: my name, personal email, GitHub username and personal GPG key fingerprint.
+- Fix findings in the unpushed commits (edit, then amend or rebase), not with a follow-up commit, which would
+  leave them in the history. Commit only with my OK, as always.
+- Anything sensitive already in the public history: tell me once; rewrite published history only if I ask.
+- A `pre-commit` + `pre-push` hook (`public-repo-check`) also scans for common patterns. It doesn't replace
+  your review: it can't judge context (employer names, work hosts), so review anyway.
+
+## Your own notes
+- Your plans, design notes and test logs always go in the project's folder under `~/.claude/projects`
+  (`<project>/notes/`), never anywhere in the working directory: not in "scratch" or "wip" folders, and not
+  in gitignored paths either.
+
+## Notifying me (Slack)
+I often step away from long-running work. To reach me on my phone, post to my private Slack channel:
+
+```bash
+~/.config/claude-alerts/notify.sh "<one line: what happened / what you need from me>"
+```
+
+- Always send one when a background job that ran more than a few minutes finishes or fails, or when you're
+  blocked on a decision from me, even if I seem to be at the terminal (you can't tell whether I am).
+  Not for routine progress.
+- One line, no secrets, no production data (findings, hostnames, customer names): just status and what I should do.
+- Never print or read out `~/.config/claude-alerts/slack_webhook` (it's a secret).
+- A `Notification` hook in `~/.claude/settings.json` already alerts me when a session waits for a permission or
+  input, so you don't need to send a message for that.
+
+## Working folders
+- You may only work in folders I approved. A `PreToolUse` hook (`~/.claude/hooks/dir-guard.py`) blocks
+  everything else, including anything above my home directory except approved external drives.
+- If a call is blocked by dir-guard, tell me which folder you need and why, and let me decide
+  (`claude-approve add <dir>`). Never try to work around the guard, and never edit its list, the hook or
+  the Claude settings files.
+
+@~/.claude/machine.md

@@ -1,3 +1,9 @@
+# ~/.dotfiles/.gitconfig -> symlinked to ~/.gitconfig by install.sh (create_links). Tracked, PUBLIC repo.
+# What it is for: git settings shared by every machine, plus the *public defaults* for identity: personal
+# email, personal GPG key, signing on. Anything machine-specific (a work identity, another key, a signing
+# policy such as "only in work repos") lives in the untracked ~/.gitconfig.local, included below so it wins;
+# dotfiles-guide (step 3) writes it. GitHub auth is HTTPS + the gh credential helper, never SSH keys.
+# Check where a value comes from:  git config --show-origin --get-all user.email
 [user]
   name = Yevgeny Kuznetsov
   email = yevgenyku@gmail.com
@@ -23,8 +29,19 @@
 [merge]
   conflictstyle = diff3
   tool = vimdiff
-[includeIf "gitdir:~/projects/work/"]
-  path = ~/projects/work/.gitconfig
+# Before a commit or push to a public repo, scan it for private details (machine/user names, private IPs,
+# keys, tokens, ...); see the script's header. Both on purpose: the push check also covers commits made
+# with --no-verify or before a repo went public. A named, config-based hook (needs a recent git), so each
+# repo's own hooks still run; older git ignores it. Off for one repo:
+#   git config hook.public-repo-check.enabled false
+[hook "public-repo-check"]
+  event = pre-commit
+  event = pre-push
+  command = ~/.dotfiles/scripts/public-repo-check
+# Per-machine overrides (identity, signing key, signing policy). Untracked - see README.rst.
+# Included after the defaults above so its values win. A missing file is silently ignored.
+[include]
+  path = ~/.gitconfig.local
 [filter "lfs"]
   process = git-lfs filter-process
   required = true
@@ -38,3 +55,13 @@
 [credential "https://gist.github.com"]
 	helper =
 	helper = !gh auth git-credential
+# GitHub auth is HTTPS + GitHub CLI (`gh auth login`), never SSH keys. See README.rst.
+# Rewrite any SSH-style GitHub URL (old clones, copy-pasted URLs, go modules) to HTTPS.
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+# Personal repos authenticate as the personal gh account, even when another (e.g. work) account
+# is the active one; gh's credential helper returns the token of the requested username.
+# Everything else uses whichever gh account is active.
+[credential "https://github.com/yevgenykuz/"]
+	username = yevgenykuz

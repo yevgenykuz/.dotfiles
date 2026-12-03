@@ -1,3 +1,6 @@
+" ~/.dotfiles/.wip/.vimrc - tracked scratch copy, NOT linked or installed anywhere.
+" What it is for: an older / experimental vimrc kept for reference. The live one is ~/.dotfiles/.vimrc.
+
 " Install vim-plug plugin manager
 if empty(glob('~/.vim/autoload/plug.vim'))
   silent !curl -fLo ~/.vim/autoload/plug.vim --create-dirs
