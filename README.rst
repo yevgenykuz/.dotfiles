@@ -201,7 +201,7 @@ Files
   imports ``~/.claude/machine.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
-* ``~/.claude/hooks/dir-guard.py`` and ``install-guard.py`` - **copied**: the folder guard and the install guard
+* ``~/.claude/hooks/dir-guard.py`` and ``risk-guard.py`` - **copied**: the folder guard and the risky-command guard
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
@@ -229,12 +229,20 @@ Baseline settings
   ``gh auth token``, ``security find-*-password`` / ``dump-keychain``, ``kubectl config view --raw``,
   ``aws configure export-credentials`` / ``get``, ``aws sts get-session-token``, ``docker login``.
   To always allow one on a machine, add it to ``permissions.allow`` in ``~/.claude/settings.machine.json``.
-* Asks before installing or pulling anything new: the global ``CLAUDE.md`` tells Claude to ask first, and the
-  ``install-guard.py`` hook forces an approval prompt for shell commands that install or fetch - pip/uv/poetry,
-  npm/pnpm/yarn/bun and npx, go install/get, cargo, gem, brew, apt and other system packages, sdk/nvm/rustup,
-  docker/podman pull, run, build and compose, helm, terraform init, git clone, wget, ``curl -o`` and
-  ``curl | sh``. Builds that fetch dependencies on the way (go build/test, mvn, gradle) aren't caught by the hook;
-  the instruction covers them. Check a command with ``python3 claude/hooks/install-guard.py --test '<command>'``.
+* ``risk-guard.py`` (a hook on every shell command; the global ``CLAUDE.md`` tells Claude the same):
+
+  - **asks** before installing or pulling anything (package managers, npx/uvx, docker pull/run/build, helm,
+    terraform init, git clone, wget, ``curl -o``, ``curl | sh``); deleting recursively or by force, or losing git
+    work (``reset --hard``, ``clean``, ``rebase``, ``branch -D``, force-push, ...); ``sudo`` and system settings
+    (cron, launchctl, systemctl, ``defaults write``, ``git config --global``); changing infrastructure
+    (kubectl/helm/terraform/aws/gcloud/az, ``docker rm``); GitHub actions others see (PRs, issues, releases,
+    repo settings, ``gh api`` writes); sending data off the machine (curl/wget uploads, scp, rsync to a host,
+    ssh, nc); and printing secrets (``env``, history, tokens, ``.env`` and key files)
+  - **refuses** catastrophic commands: disk erase/format/partition, ``dd`` to a device, ``rm -rf`` of ``/`` or
+    ``~``, force-push to ``main``/``master`` (run those yourself if you really need one)
+  - not caught: builds that fetch dependencies on the way (go build/test, mvn, gradle) - the instruction covers
+    them. A command that only mentions a risky one (a commit message, a grep) may ask, but is never refused.
+    Check a command with ``python3 ~/.dotfiles/claude/hooks/risk-guard.py --test '<command>'``
 * The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
 * Slack alert when a session waits for a permission or an answer (``Notification`` hooks).
 * Status line with subscription quota (5-hour and weekly windows) and context usage; no feedback surveys or

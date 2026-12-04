@@ -28,6 +28,9 @@ as public), whether I push or you do, review everything the push would publish, 
 - Your plans, design notes and test logs always go in the project's folder under `~/.claude/projects`
   (`<project>/notes/`), never anywhere in the working directory: not in "scratch" or "wip" folders, and not
   in gitignored paths either.
+- When a task is finished and the next one is unrelated, or the session has grown long, suggest `/clear`
+  (or `/compact` to continue the same work). First make sure anything worth keeping is committed or in
+  `<project>/notes/`, and say so.
 
 ## Notifying me (Slack)
 I often step away from long-running work. To reach me on my phone, post to my private Slack channel:
@@ -63,7 +66,20 @@ I often step away from long-running work. To reach me on my phone, post to my pr
 - That includes commands that fetch as a side effect: a build or test that will download missing dependencies
   (go build/test, mvn, gradle, cargo build), terraform init, a first `docker run`. Say so before running them.
 - Don't get around it by copying third-party code into a project, or by asking for a tool that installs things.
-- A `PreToolUse` hook (`~/.claude/hooks/install-guard.py`) also makes you confirm such commands; it can't catch
+- A `PreToolUse` hook (`~/.claude/hooks/risk-guard.py`) also makes me confirm such commands; it can't catch
   everything, so ask anyway.
+
+## Destructive and outward actions
+- Before anything that deletes or overwrites data, discards or rewrites git work (reset --hard, clean, rebase,
+  branch -D, force-push, ...), runs with elevated privileges (sudo) or changes system settings, changes
+  infrastructure (kubectl/helm/terraform/cloud CLIs, docker rm), does something others can see (PRs, issues,
+  releases, comments, repo settings), sends data off this machine (uploads, POSTs, scp/rsync/ssh), or prints
+  secrets (env, tokens, secret files): say what will be lost, changed or sent, and wait for my OK.
+- Never run catastrophic commands (disk erase/format, dd to a device, rm -rf of / or ~, force-push to main or
+  master). If one is really needed, give me the command and I'll run it.
+- Don't get around a guard or a prompt: no splitting a command, wrapping it in a script, encoding it, or
+  doing the same thing with another tool.
+- The same hook (`risk-guard.py`) asks for or refuses most of these; it's pattern matching, so act as if it
+  weren't there.
 
 @~/.claude/machine.md

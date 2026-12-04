@@ -29,7 +29,13 @@
       "Read(**/.env)",
       "Bash(claude-approve add*)",
       "Bash(claude-approve exclude*)",
-      "Bash(claude-approve remove*)"
+      "Bash(claude-approve remove*)",
+      "Bash(mkfs*)",
+      "Bash(sudo mkfs*)",
+      "Bash(diskutil erase*)",
+      "Bash(sudo diskutil erase*)",
+      "Bash(diskutil partitionDisk*)",
+      "Bash(sudo diskutil partitionDisk*)"
     ],
     "ask": [
       "Read(~/.config/gh/**)",
@@ -65,7 +71,7 @@
       },
       {
         "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/install-guard.py" }]
+        "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/risk-guard.py" }]
       }
     ],
     "Notification": [
