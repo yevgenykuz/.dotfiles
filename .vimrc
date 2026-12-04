@@ -181,8 +181,8 @@ set complete+=kspell
 "}}}
 
 " Search ---------------------------------------------------------------------------------------{{{
-" Ignore case until an upper case is typed in search
-set smartcase
+" Ignore case until an upper case is typed in search (smartcase only works together with ignorecase)
+set ignorecase smartcase
 " Show match as characters are entered
 set incsearch
 " Allow ripgrep to search from the root of the project and use .gitignore for faster searching
@@ -238,63 +238,152 @@ let g:vimwiki_list = [{'path': '~/projects/todos/',
 let g:vimwiki_global_ext = 0
 " Turn off support for other extensions
 let g:vimwiki_ext2syntax = {}
-" TODOs - open a QuickFix window with incomplete tasks that are in a hyphenated (-) list
+" TODOs - open a QuickFix window with incomplete tasks that are in a hyphenated (-) list.
+" Open means [ ], or a parent vimwiki marks partly done ([.], [o], [O]) when some subtasks are done.
 function! VimwikiFindIncompleteTasks()
-  lvimgrep /- \[ \]/ %:p
+  execute 'lvimgrep /- \[[ .oO]\]/ ' . fnameescape(expand('%:p'))
   lopen
 endfunction
 function! VimwikiFindAllIncompleteTasks()
-  VimwikiSearch /- \[ \]/
+  VimwikiSearch /- \[[ .oO]\]/
   lopen
 endfunction
-" TODOs - sort completed tasks to the bottom of the list
-function! VimwikiSortCompletedTasks()
-  normal! mz
-  silent! g/^- \[X\]/move $
-  normal! `z
+" TODOs - helpers for the functions below. A list item owns the lines after it that are indented
+" deeper than it (its wrapped continuation lines and its subtasks), up to a blank line or a line that
+" is indented as deep or less. Lines are given as a list, indexes are 0-based.
+function! s:TodoIndent(line) abort
+  return len(matchstr(a:line, '^\s*'))
 endfunction
-" TODOs - move completed tasks to a new file (YYYY-MM-DD-TODO.md)
+function! s:TodoIsItem(line) abort
+  return a:line =~# '^\s*\([-*+]\|\d\+[.)]\)\s'
+endfunction
+" Index of the last line the item at a:i owns (continuation lines and subtasks)
+function! s:TodoBlockEnd(lines, i) abort
+  let l:indent = s:TodoIndent(a:lines[a:i])
+  let l:end = a:i
+  while l:end + 1 < len(a:lines) && a:lines[l:end + 1] =~# '\S'
+        \ && s:TodoIndent(a:lines[l:end + 1]) > l:indent
+    let l:end += 1
+  endwhile
+  return l:end
+endfunction
+" Index of the last wrapped continuation line of the item at a:i (stops before its first subtask)
+function! s:TodoHeadEnd(lines, i) abort
+  let l:indent = s:TodoIndent(a:lines[a:i])
+  let l:end = a:i
+  while l:end + 1 < len(a:lines) && a:lines[l:end + 1] =~# '\S'
+        \ && s:TodoIndent(a:lines[l:end + 1]) > l:indent && !s:TodoIsItem(a:lines[l:end + 1])
+    let l:end += 1
+  endwhile
+  return l:end
+endfunction
+" TODOs - sort completed top-level tasks to the bottom of the list, each with its continuation
+" lines and subtasks
+function! VimwikiSortCompletedTasks()
+  let l:lines = getline(1, '$')
+  let l:rest = []
+  let l:done = []
+  let l:i = 0
+  while l:i < len(l:lines)
+    if l:lines[l:i] =~# '^- \[[Xx]\]'
+      let l:end = s:TodoBlockEnd(l:lines, l:i)
+      call extend(l:done, l:lines[l:i : l:end])
+      let l:i = l:end + 1
+    else
+      call add(l:rest, l:lines[l:i])
+      let l:i += 1
+    endif
+  endwhile
+  if empty(l:done)
+    return
+  endif
+  let l:view = winsaveview()
+  call setline(1, l:rest + l:done)
+  call winrestview(l:view)
+endfunction
+" TODOs - move completed tasks to an archive file named after the date on line 3 (YYYY-MM-DD-TODO.md),
+" next to the current file. A completed task moves with its continuation lines and subtasks. When it
+" sits under an item that stays (an open parent task), that parent's line is copied to the archive
+" above it for context, and stays in the current file. If the archive exists, the tasks are added
+" to its end.
 function! VimwikiMoveCompletedTasksToNewFile()
-  let current_file_path = expand('%:p')
-  let current_dir = expand('%:p:h')
-  let todo_header = getline(1)
-  let date_line = getline(3)
-  let date_match = matchstr(date_line, '\d\{4}-\d\{2}-\d\{2}')
-  if empty(date_match)
+  let l:date = matchstr(getline(3), '\d\{4}-\d\{2}-\d\{2}')
+  if empty(l:date)
     echo "Could not find YYYY-MM-DD date on line 3."
     return
   endif
-  let new_filename = date_match . "-TODO.md"
-  let new_file_path = current_dir . "/" . new_filename
-  " Save current view to jump back after
-  let l:original_pos = getcurpos()
-  " Clear register a and yank completed tasks into it
-  let @a = ""
-  " Match completed tasks possibly indented (allow leading whitespace) and either X or x
-  " Use very-magic (\v) so \s and character classes behave as expected
-  silent! g/\v^\s*\-\s\[[Xx]\]/yank A
-  " Prepend the TODO header and date line to register a
-  if empty(@a)
+  let l:lines = getline(1, '$')
+  let l:keep = []
+  let l:moved = []
+  " Stack of the list items that enclose the current line: their indent, their lines (the item and
+  " its continuation lines) and whether they were copied to the archive already
+  let l:parents = []
+  let l:i = 0
+  while l:i < len(l:lines)
+    let l:line = l:lines[l:i]
+    if l:line !~# '\S'
+      let l:parents = []
+    else
+      while !empty(l:parents) && l:parents[-1].indent >= s:TodoIndent(l:line)
+        call remove(l:parents, -1)
+      endwhile
+    endif
+    if l:line =~# '^\s*- \[[Xx]\]'
+      for l:parent in l:parents
+        if !l:parent.copied
+          call extend(l:moved, l:parent.head)
+          let l:parent.copied = 1
+        endif
+      endfor
+      let l:end = s:TodoBlockEnd(l:lines, l:i)
+      call extend(l:moved, l:lines[l:i : l:end])
+      let l:i = l:end + 1
+    elseif s:TodoIsItem(l:line)
+      let l:end = s:TodoHeadEnd(l:lines, l:i)
+      call add(l:parents, {'indent': s:TodoIndent(l:line), 'head': l:lines[l:i : l:end], 'copied': 0})
+      call extend(l:keep, l:lines[l:i : l:end])
+      let l:i = l:end + 1
+    else
+      call add(l:keep, l:line)
+      let l:i += 1
+    endif
+  endwhile
+  if empty(l:moved)
     echo "No completed tasks found."
-    call setpos('.', l:original_pos)
     return
   endif
-  " Old line: let @a = todo_header . "\n" . date_line . "\n" . @a
-  " Delete completed tasks from current buffer (match indented lines too)
-  silent! g/\v^\s*\-\s\[[Xx]\]/d
-  " Open a new buffer, set its name, put content, and save
-  execute 'enew'
-  execute 'file ' . new_file_path
-  call setline(1, todo_header)
-  call append(1, '')
-  call append(2, date_line)
-  normal! G"ap
+  let l:archive = expand('%:p:h') . '/' . l:date . '-TODO.md'
+  let l:archive_buf = -1
+  for l:buf in getbufinfo({'bufloaded': 1})
+    if l:buf.name ==# l:archive
+      if l:buf.changed
+        echo l:archive . " is open with unsaved changes: save or close it first."
+        return
+      endif
+      let l:archive_buf = l:buf.bufnr
+    endif
+  endfor
+  " Write the archive first, so a failed write leaves the current file untouched
+  if filereadable(l:archive)
+    let l:status = writefile(l:moved, l:archive, 'a')
+  else
+    let l:status = writefile([getline(1), '', getline(3), ''] + l:moved, l:archive)
+  endif
+  if l:status != 0
+    echo "Could not write " . l:archive
+    return
+  endif
+  if l:archive_buf != -1
+    execute 'checktime ' . l:archive_buf
+  endif
+  let l:view = winsaveview()
+  call setline(1, l:keep)
+  if line('$') > len(l:keep)
+    silent execute (len(l:keep) + 1) . ',$delete _'
+  endif
+  call winrestview(l:view)
   write
-  " Go back to original buffer and save it
-  execute 'buffer ' . current_file_path
-  write
-  " Return to original cursor position
-  call setpos('.', l:original_pos)
+  echo printf("Moved %d lines to %s", len(l:moved), fnamemodify(l:archive, ':t'))
 endfunction
 "}}}
 
