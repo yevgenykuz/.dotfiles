@@ -14,11 +14,11 @@ source "$HOME/.sdkman/bin/sdkman-init.sh" || sdk version || echo "Try running \"
 \"$HOME/.sdkman/bin/sdkman-init.sh\"\""
 
 # Resolve the latest available Temurin (-tem) identifier for a given JDK major
-# version from `sdk list java`. Echoes the identifier (e.g. 21.0.7-tem) or nothing.
+# version from `sdk list java`. Echoes the identifier (e.g. 21.0.13.1+2-tem; older builds have no +N) or nothing.
 latest_tem() {
   local major="$1"
   sdk list java 2>/dev/null \
-    | grep -oE '[0-9]+(\.[0-9]+)*-tem' \
+    | grep -oE '[0-9]+(\.[0-9]+)*(\+[0-9]+)?-tem' \
     | grep -E "^${major}\." \
     | sort -V | tail -1
 }
@@ -57,10 +57,16 @@ for dir in "$HOME/.sdkman/candidates/java"/*(/N); do
   yes | sdk uninstall java "$installed_id" || true
 done
 
-# Install maven and gradle
-yes | sdk install maven || true
-sdk default maven || true
-# maven can be found at: ~/.sdkman/candidates/maven
-yes | sdk install gradle || true
-sdk default gradle || true
-# gradle can be found at: ~/.sdkman/candidates/gradle
+# Newest installed version of a candidate (`sdk default` needs an explicit version since SDKMAN's native CLI).
+latest_installed() {
+  local dirs=("$HOME/.sdkman/candidates/$1"/*(/N:t))
+  print -l "${dirs[@]:#current}" | sort -V | tail -1
+}
+
+# Install maven and gradle (latest), then make the newest installed version the default
+for candidate in maven gradle; do
+  yes | sdk install "$candidate" || true
+  version="$(latest_installed "$candidate")"
+  [ -n "$version" ] && { sdk default "$candidate" "$version" || true; }
+done
+# maven and gradle can be found at: ~/.sdkman/candidates/{maven,gradle}
