@@ -62,6 +62,10 @@
       {
         "matcher": "*",
         "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/dir-guard.py" }]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/install-guard.py" }]
       }
     ],
     "Notification": [

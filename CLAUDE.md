@@ -62,13 +62,16 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   Don't replace these with direct installs.
 
 - **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
-  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota + context status line) are symlinked, `hooks/dir-guard.py` is *copied* (so editing it here
-  doesn't change the live guard until `--claude-only` runs), `settings.base.json` is merged into
-  `~/.claude/settings.json` by `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`;
-  lists unioned, hooks merged by matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
+  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota + context status line) are symlinked,
+  `hooks/dir-guard.py` and `hooks/install-guard.py` are *copied* (so editing them here doesn't change the live
+  hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
+  `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
+  matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`; its Bash checks are
   heuristic. It also denies `claude-approve add|exclude|remove` in any Bash command (Claude may run
-  `check`/`list`). Keep it dependency-free Python 3.
+  `check`/`list`). `install-guard.py` is a `PreToolUse` hook on Bash that answers "ask" for any command that
+  installs or pulls software (package managers, npx/uvx, docker pull/run/build, helm, git clone, downloads);
+  test a command with `--test '<cmd>'`. Keep both hooks dependency-free Python 3.
 
 - **`scripts/dotfiles-guide`** is the interactive post-install walkthrough (offered at the end of
   `install.sh`). Each step checks state first, so it must stay idempotent and `--status` must never

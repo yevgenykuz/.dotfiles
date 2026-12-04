@@ -54,4 +54,16 @@ I often step away from long-running work. To reach me on my phone, post to my pr
   ask for folders that aren't covered yet. Those two are read-only and the only `claude-approve` commands you
   may run; `add`, `exclude` and `remove` are mine (the guard blocks them for you).
 
+## Installing software
+- Ask me before installing or pulling anything new, and wait for my OK: packages and libraries (pip, uv,
+  poetry, conda, npm/pnpm/yarn/bun, go, cargo, gem, ...), system packages (brew, apt, ...), one-off runners
+  (npx, uvx, pnpm dlx), container images (docker pull/run/build), Helm charts, toolchains and SDKs, plugins and
+  extensions, git clones, and downloaded files or scripts. Say what it is, which version, where it comes from,
+  and why it's needed.
+- That includes commands that fetch as a side effect: a build or test that will download missing dependencies
+  (go build/test, mvn, gradle, cargo build), terraform init, a first `docker run`. Say so before running them.
+- Don't get around it by copying third-party code into a project, or by asking for a tool that installs things.
+- A `PreToolUse` hook (`~/.claude/hooks/install-guard.py`) also makes you confirm such commands; it can't catch
+  everything, so ask anyway.
+
 @~/.claude/machine.md

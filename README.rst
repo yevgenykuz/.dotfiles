@@ -197,12 +197,12 @@ Claude Code
 
 Files
 -----
-* ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, Slack alerts, folders);
+* ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, Slack alerts, folders, installs);
   imports ``~/.claude/machine.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
-* ``~/.claude/hooks/dir-guard.py`` - **copied**: the folder guard (editing the repo copy doesn't change the live
-  guard until you re-run ``--claude-only``)
+* ``~/.claude/hooks/dir-guard.py`` and ``install-guard.py`` - **copied**: the folder guard and the install guard
+  (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
   windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking), then how
@@ -229,6 +229,12 @@ Baseline settings
   ``gh auth token``, ``security find-*-password`` / ``dump-keychain``, ``kubectl config view --raw``,
   ``aws configure export-credentials`` / ``get``, ``aws sts get-session-token``, ``docker login``.
   To always allow one on a machine, add it to ``permissions.allow`` in ``~/.claude/settings.machine.json``.
+* Asks before installing or pulling anything new: the global ``CLAUDE.md`` tells Claude to ask first, and the
+  ``install-guard.py`` hook forces an approval prompt for shell commands that install or fetch - pip/uv/poetry,
+  npm/pnpm/yarn/bun and npx, go install/get, cargo, gem, brew, apt and other system packages, sdk/nvm/rustup,
+  docker/podman pull, run, build and compose, helm, terraform init, git clone, wget, ``curl -o`` and
+  ``curl | sh``. Builds that fetch dependencies on the way (go build/test, mvn, gradle) aren't caught by the hook;
+  the instruction covers them. Check a command with ``python3 claude/hooks/install-guard.py --test '<command>'``.
 * The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
 * Slack alert when a session waits for a permission or an answer (``Notification`` hooks).
 * Status line with subscription quota (5-hour and weekly windows) and context usage; no feedback surveys or

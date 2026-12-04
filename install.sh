@@ -122,6 +122,7 @@ function install_claude_config() {
     ln -sfn "$src/${f%%:*}" "$target"
   done
   install -m 755 "$src/hooks/dir-guard.py" "$dest/hooks/dir-guard.py"
+  install -m 755 "$src/hooks/install-guard.py" "$dest/hooks/install-guard.py"
   [ -f "$dest/machine.md" ] || install -m 644 "$src/machine.md.example" "$dest/machine.md"
   python3 "$src/merge-settings.py" --base "$src/settings.base.json" \
     --machine "$dest/settings.machine.json" --target "$dest/settings.json"
