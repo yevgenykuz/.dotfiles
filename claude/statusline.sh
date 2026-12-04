@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ~/.dotfiles/claude/statusline.sh -> symlinked to ~/.claude/statusline.sh by install.sh (install_claude_config).
 # What it is for: Claude Code's status line (the "statusLine" key in claude/settings.base.json). It shows how much
-# of the claude.ai subscription quota is used, then how full the context window is, e.g.
-#   5h ▰▰▱▱▱ 23% ↻2h14m │ wk ▰▰▰▱▱ 41% ↻3d4h │ ctx ▰▰▱▱▱ 34%
+# of the claude.ai subscription quota is used and how full the context window is, with the session's folder and
+# model at the right edge, e.g.
+#   5h ▰▰▱▱▱ 23% ↻2h14m │ wk ▰▰▰▱▱ 41% ↻3d4h │ ctx ▰▰▱▱▱ 34%                 ~/.dotfiles · Opus 5.5
 # 5h = the rolling 5-hour window, wk = the 7-day window, ↻ = time until that window resets. A "spend" part
 # (day/week/month) only appears behind a Claude apps gateway with a spend limit; Pro/Max have none.
 # Fallback: rate_limits only comes on Pro/Max/Ultra (or behind such a gateway), not on Team/Enterprise seats or
@@ -13,12 +14,14 @@
 # the countdowns tick. It runs locally only: no API calls, no tokens. Quota and context data arrive after the
 # session's first reply. Colors: green < 50%, yellow < 80%, red from 80%. Needs jq.
 
-# One jq call: "pct resets_at" per quota window, spend period, context %, session cost; "-" when absent.
-read -r h5 h5r wk wkr sp spr spp ctx cost < <(jq -r '
+# One jq call. Line 1: "pct resets_at" per quota window, spend period, context %, session cost; "-" when absent.
+# Lines 2 and 3: the model name and the session's folder, each on its own line since they can hold spaces.
+{ read -r h5 h5r wk wkr sp spr spp ctx cost; IFS= read -r model; IFS= read -r dir; } < <(jq -r '
   def w(x): if x.used_percentage == null then "- -" else "\(x.used_percentage) \(x.resets_at // 0)" end;
   (.rate_limits // {}) as $r
   | "\(w($r.five_hour // {})) \(w($r.seven_day // {})) \(w($r.spend_limit // {})) \($r.spend_limit.period // "-")"
-    + " \(.context_window.used_percentage // "-") \(.cost.total_cost_usd // "-")"
+    + " \(.context_window.used_percentage // "-") \(.cost.total_cost_usd // "-")",
+  (.model.display_name // "-"), (.workspace.current_dir // .cwd // "-")
 ' 2>/dev/null)
 
 now=$(date +%s)
@@ -56,9 +59,30 @@ if (( quota == 0 )) && [ "${cost:--}" != "-" ]; then
   out+=("$(printf '$%.2f \033[2msession\033[0m' "$cost")")
 fi
 
-if (( ${#out[@]} == 0 )); then
-  printf '\033[2musage: after first reply\033[0m\n'
-else
-  sep=$'  \033[2m│\033[0m  '
-  printf '%s' "${out[0]}"; for p in "${out[@]:1}"; do printf '%s%s' "$sep" "$p"; done; printf '\n'
+(( ${#out[@]} == 0 )) && out+=($'\033[2musage: after first reply\033[0m')
+
+# Where and what, last: the session's folder (home shown as ~) in cyan, then the model, dimmed
+where=""
+if [ "${dir:--}" != "-" ]; then
+  [[ "$dir" == "$HOME" || "$dir" == "$HOME"/* ]] && dir="~${dir#"$HOME"}"
+  where=$(printf '\033[36m%s\033[0m' "$dir")
 fi
+if [ "${model:--}" != "-" ]; then
+  [ -n "$where" ] && where+=$' \033[2m·\033[0m '
+  where+=$(printf '\033[2m%s\033[0m' "$model")
+fi
+sep=$'  \033[2m│\033[0m  '
+line="${out[0]}"; for p in "${out[@]:1}"; do line+="$sep$p"; done
+
+cols() { # visible width: drop color codes, then count characters (UTF-8 continuation bytes don't count)
+  printf '%s' "$1" | sed $'s/\033\\[[0-9;]*m//g' | LC_ALL=C tr -d '\200-\277' | wc -c | tr -d ' '
+}
+
+# Push "where" to the right edge. Claude Code passes the terminal width in COLUMNS and keeps 4 columns for its
+# own spacing. Without COLUMNS, or when both don't fit, "where" just follows the rest after a separator.
+if [ -n "$where" ]; then
+  gap=0
+  [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && gap=$(( COLUMNS - 4 - $(cols "$line") - $(cols "$where") ))
+  if (( gap >= 3 )); then line+="$(printf '%*s' "$gap" '')$where"; else line+="$sep$where"; fi
+fi
+printf '%s\n' "$line"
