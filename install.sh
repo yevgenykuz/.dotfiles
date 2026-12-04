@@ -291,7 +291,7 @@ function install_macos_packages() {
     pandoc docutils
     make cmake
     swig scons icu4c krb5
-    ruby hugo
+    ruby hugo sass/sass/sass
     perl lua
     xclip coreutils
     ack gawk grep
