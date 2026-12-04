@@ -17,6 +17,11 @@ as public), whether I push or you do, review everything the push would publish, 
   machine names and hostnames, usernames and home paths, internal IPs, domains and hosts, employer, customer or
   work-account names, OS, hardware and version details of a specific machine, key IDs and fingerprints, public
   keys, tokens, webhooks, passwords, and paths to where secrets are kept. Check your own files and notes too.
+- Check author and committer emails across the whole history, not just the diffs:
+  `git log --format='%an <%ae> | %cn <%ce>' | sort | uniq -c`, and list them in your report. GitHub's own
+  `noreply@github.com` as committer (commits made on github.com, such as web merges) is expected.
+- Never claim anything about my identities (emails, names, accounts) without checking it with a command first.
+  The account email Claude Code shows you is not necessarily my commit address. If you haven't checked, say so.
 - Already public on purpose: my name, personal email, GitHub username and personal GPG key fingerprint.
 - Fix findings in the unpushed commits (edit, then amend or rebase), not with a follow-up commit, which would
   leave them in the history. Commit only with my OK, as always.
