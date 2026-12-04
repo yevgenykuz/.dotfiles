@@ -324,6 +324,8 @@ function install_macos_packages() {
 
   brew update
   brew upgrade
+  # sass/sass/sass (Dart Sass, needed by newer Hugo versions) depends on the Dart SDK from this tap
+  brew tap dart-lang/dart
   brew install "${formulae[@]}" || (echo -e " Failed to install packages.\n\
 Run 'brew doctor' to check brew status.\n\
 Try to install failed packages manually.\n\
