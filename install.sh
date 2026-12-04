@@ -452,7 +452,10 @@ $HOME/.local/share/applications/org.gnome.Terminal.desktop
 function install_java() {
   echo "-----> Install SDKMAN and Java JDK and build tools"
   zsh $HOME/.dotfiles/sdkman.sh
-  sudo ln -s $HOME/.sdkman/candidates/java/current/bin/* /usr/bin/ 2>/dev/null || true
+  # Linux only: gives Java to programs that don't load the shell config. macOS's /usr/bin is read-only (SIP).
+  if [[ "$(uname -s)" != *[Dd]arwin* ]]; then
+    sudo ln -s $HOME/.sdkman/candidates/java/current/bin/* /usr/bin/ 2>/dev/null || true
+  fi
 }
 
 # Install go:

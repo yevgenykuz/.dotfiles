@@ -30,6 +30,10 @@ export EDITOR="$VISUAL"
 # Make GPG identify TTY properly
 export GPG_TTY=$(tty)
 
+# Keep PATH free of duplicates (first entry wins). New tmux windows are login shells that inherit tmux's PATH,
+# so without this every entry added below would appear twice.
+typeset -U path
+
 # Add local custom scripts to PATH:
 export PATH="$HOME/.dotfiles/scripts:$PATH"
 
@@ -255,4 +259,7 @@ fi
 
 #THIS MUST BE AT THE END OF THE FILE FOR SDKMAN TO WORK!!!
 export SDKMAN_DIR="$HOME/.sdkman"
+# Drop SDKMAN's folders inherited from tmux's PATH (where macOS's login setup puts them after /usr/bin), so
+# sdkman-init adds them again in front and its java/javac come before /usr/bin's.
+path=(${path:#$SDKMAN_DIR/candidates/*})
 [[ -s "$HOME/.sdkman/bin/sdkman-init.sh" ]] && source "$HOME/.sdkman/bin/sdkman-init.sh" || true
