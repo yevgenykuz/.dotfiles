@@ -118,17 +118,18 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
 - **`.gitconfig`** (public repo!) holds the *personal* defaults: Gmail identity, personal GPG
   key, `commit.gpgsign = true`. Per-machine overrides live in the untracked
   `~/.gitconfig.local` (template: `.gitconfig.local.example`, setup in README.rst), included
-  after the defaults. A "sign only in work repos" policy is an `includeIf "gitdir:~/projects/work/"` in
-  `~/.gitconfig.local` pointing at the tracked `git/sign-commits.gitconfig` (the old untracked
-  `~/projects/work/.gitconfig` is no longer included). Work-repo-only settings go in the untracked
-  `~/.gitconfig.work-repos`, included by the same `includeIf`. Repos with a remote under `github.com/yevgenykuz/`
+  after the defaults. Signing is always on, on every machine and in every repo: there is no per-machine signing
+  policy (the guide flags signing that is off). Work-repo-only settings go in the untracked
+  `~/.gitconfig.work-repos`, included by an `includeIf "gitdir:~/projects/work/"` in `~/.gitconfig.local` (the
+  old untracked `~/projects/work/.gitconfig` is no longer included). Repos with a remote under `github.com/yevgenykuz/`
   always get the personal identity: `.gitconfig` ends with `includeIf "hasconfig:remote.*.url:..."` blocks for
   `git/personal-repos.gitconfig` (they must stay after the `~/.gitconfig.local` include), which also sets
   `public-repo-check.authorEmail` so the hook blocks any other author/committer email. dotfiles-guide regenerates
   `~/.gitconfig.local` but keeps everything below its marker line.
   Never put a work identity, key id, or token into the tracked `.gitconfig`. `.gitconfig` also registers
   `scripts/public-repo-check` as a named, config-based `pre-commit` + `pre-push` hook (not `core.hooksPath`, which would
-  silence every repo's own hooks): it scans commits and pushes to public repos for private details and blocks them. Keep
+  silence every repo's own hooks): it scans commits and pushes to public repos for private details and blocks them.
+  Its push check also blocks, in every repo, outgoing commits whose committer is you and that have no signature. Keep
   that script free of personal data (it reads machine/user names at run time). Merges use `diff3`
   conflict style and `vimdiff`.
 - **GitHub auth is HTTPS + `gh` only, no SSH keys.** `.gitconfig` sets `gh auth git-credential` as

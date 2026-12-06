@@ -19,6 +19,10 @@
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
   trailer, no "Generated with Claude Code" line (also turned off in `~/.claude/settings.json`).
+- Every commit is signed, in every repo, including commits you re-create: a rebase, amend, cherry-pick or
+  history rewrite (filter-repo, filter-branch never sign) makes new commits. Before a rewrite, say that the
+  old signatures will be replaced; afterwards, check that every rewritten commit is signed. The pre-push hook
+  (`public-repo-check`) blocks unsigned commits of mine.
 - Exception: a project that says it commits through a GitHub App follows that project's setup.
 - Commit message structure: a subject line of at most 72 characters, imperative ("Add", "Fix"),
   capitalized, no period; a blank line; then a body that lists the changes as `- ` bullets, each saying

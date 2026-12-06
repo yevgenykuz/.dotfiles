@@ -29,7 +29,7 @@ set -uo pipefail
 DOTFILES="$HOME/.dotfiles"
 PERSONAL_GH="yevgenykuz"                       # personal GitHub account (matches .gitconfig credential routing)
 # shellcheck disable=SC2088  # literal ~ on purpose: it is a git "gitdir:" pattern, git expands it
-WORK_DIR_GLOB="~/projects/work/"               # work repos live here (for the "sign only in work repos" policy)
+WORK_DIR_GLOB="~/projects/work/"               # work repos live here (for ~/.gitconfig.work-repos)
 ROLE_FILE="$HOME/.config/dotfiles/role"
 WEBHOOK="$HOME/.config/claude-alerts/slack_webhook"
 MACHINE_MD="$HOME/.claude/machine.md"
@@ -194,9 +194,8 @@ migrate_legacy_work_gitconfig() {  # copy only core.excludesFile from the old fi
     LEFT+=("move work excludesFile")
   fi
 }
-write_gitconfig_local() {  # write_gitconfig_local <email> <key> <always|work|never>; keeps lines below KEEP_MARKER
-  local email="$1" key="$2" policy="$3" sign=false f="$HOME/.gitconfig.local" kept="" work_repos=0
-  [ "$policy" = always ] && sign=true
+write_gitconfig_local() {  # write_gitconfig_local <email> <key>; signing always on; keeps lines below KEEP_MARKER
+  local email="$1" key="$2" f="$HOME/.gitconfig.local" kept="" work_repos=0
   { [ "$(role)" = work ] || [ -f "$WORK_REPOS_CFG" ]; } && work_repos=1
   [ $work_repos = 1 ] && ensure_work_repos_cfg
   if [ -f "$f" ]; then
@@ -210,14 +209,13 @@ write_gitconfig_local() {  # write_gitconfig_local <email> <key> <always|work|ne
     echo "# Check what git uses:  git config --show-origin --get-all user.email"
     echo "[user]"
     echo "  email = $email"
-    [ -n "$key" ] && echo "  signingkey = $key"
+    echo "  signingkey = $key"
     echo "[commit]"
-    echo "  gpgsign = $sign"
-    if [ "$policy" = work ] || [ $work_repos = 1 ]; then
+    echo "  gpgsign = true   # every commit is signed, in every repo (public-repo-check blocks unsigned pushes)"
+    if [ $work_repos = 1 ]; then
       echo "# Work repos only (anything under $WORK_DIR_GLOB):"
       echo "[includeIf \"gitdir:$WORK_DIR_GLOB\"]"
-      [ "$policy" = work ] && echo "  path = ~/.dotfiles/git/sign-commits.gitconfig   # tracked: turns on signing"
-      [ $work_repos = 1 ] && echo "  path = ~/.gitconfig.work-repos                    # untracked: work-only settings"
+      echo "  path = ~/.gitconfig.work-repos   # untracked: work-only settings"
     fi
     echo
     echo "$KEEP_MARKER"
@@ -231,6 +229,15 @@ step_git() {
   local email key sign
   email="$(gitg user.email || true)"; key="$(gitg user.signingkey || true)"; sign="$(gitg commit.gpgsign || true)"
   info "effective (outside work repos): email=$email key=${key:-none} gpgsign=${sign:-false}"
+  if [ "$sign" != true ]; then
+    todo "commit signing is off: every commit must be signed (pushes of unsigned commits are blocked)"
+    LEFT+=("git signing on")
+  fi
+  if [ -f "$HOME/.gitconfig.local" ] && grep -q 'sign-commits.gitconfig' "$HOME/.gitconfig.local"; then
+    # shellcheck disable=SC2088  # display text
+    todo "~/.gitconfig.local includes the removed git/sign-commits.gitconfig (old \"sign only in work repos\" setup)"
+    LEFT+=("old signing setup")
+  fi
   # the public-repo push check is a config-based hook in .gitconfig: older git silently ignores those
   if [[ "$(git hook list pre-push 2>/dev/null)" == *public-repo-check* ]]; then
     ok "commits and pushes to public repos are scanned for private details (public-repo-check)"
@@ -245,7 +252,7 @@ step_git() {
       | sed -E 's#://[^/@]*@#://<redacted>@#g' | tr '\n' ' ')"
     migrate_legacy_work_gitconfig
     info "Anything else you still need from it goes into ~/.gitconfig.work-repos by hand. Then revoke any"
-    info "token it contains and delete it. Work-repo signing is a choice below."
+    info "token it contains and delete it."
     LEFT+=("legacy work .gitconfig")
   fi
   if [ -f "$WORK_REPOS_CFG" ] && [ -f "$HOME/.gitconfig.local" ] \
@@ -262,12 +269,12 @@ step_git() {
   elif [ "$(role)" != "work" ]; then
     ok "personal machine: public defaults apply (no ~/.gitconfig.local needed)"
     [ $STATUS_ONLY = 1 ] && return
-    ask "Create a local override anyway (other email/key, signing policy)?" n || return
+    ask "Create a local override anyway (other email/key)?" n || return
   else
     todo "work machine without ~/.gitconfig.local (commits would use the personal identity)"
     offer "git identity" "Create ~/.gitconfig.local now?" || return
   fi
-  local keys def_key def_email new_email new_key policy def_policy=always
+  local keys def_key def_email new_email new_key
   keys="$(have gpg && gpg_keys | tr '\n' ' ')"
   def_key="$(gitg user.signingkey || true)"
   [ -n "$def_key" ] && have gpg && ! gpg --list-secret-keys "$def_key" &>/dev/null && def_key=""
@@ -276,18 +283,16 @@ step_git() {
   [ -z "$def_email" ] && [ -n "$def_key" ] && def_email="$(gpg_uid "$def_key" | sed -n 's/.*<\(.*\)>.*/\1/p')"
   [ -n "$keys" ] && info "secret keys here: $keys"
   new_email="$(prompt "Commit email for this machine:" "$def_email")"
-  new_key="$(prompt "GPG signing key id (empty = none):" "$def_key")"
+  new_key="$(prompt "GPG signing key id (every commit is signed):" "$def_key")"
   if [ -z "$new_key" ]; then
-    policy=never
-  else
-    [ "$(role)" = work ] && def_policy=work
-    policy="$(prompt "Sign commits: [a]lways, [w]ork repos only ($WORK_DIR_GLOB), or [n]ever?" "${def_policy:0:1}")"
-    case "$policy" in a*) policy=always ;; w*) policy=work ;; *) policy=never ;; esac
+    # shellcheck disable=SC2088  # display text
+    todo "no signing key: ~/.gitconfig.local not written (set up a key in step 2, then re-run this step)"
+    LEFT+=("git identity"); return
   fi
-  write_gitconfig_local "$new_email" "$new_key" "$policy"
+  write_gitconfig_local "$new_email" "$new_key"
   # shellcheck disable=SC2088  # display text
-  ok "wrote ~/.gitconfig.local (signing: $policy)"
-  if [ "$policy" != never ] && ask "Test signing with $new_key in a throwaway repo now?" y; then
+  ok "wrote ~/.gitconfig.local (signing on)"
+  if ask "Test signing with $new_key in a throwaway repo now?" y; then
     local t; t="$(mktemp -d)"
     if git -C "$t" init -q && git -C "$t" -c commit.gpgsign=true commit -q --allow-empty -m test \
         && [ "$(git -C "$t" log -1 --format=%G?)" = G ]; then ok "signed commit verified"

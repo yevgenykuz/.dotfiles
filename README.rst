@@ -107,9 +107,9 @@ Step   What                         What it does / asks
 2      GPG signing key              configures ``pinentry-mac`` on macOS; if git's signing key is missing:
                                     **import** it from a file exported on another machine (trusted as your own,
                                     file deleted afterwards) or **create** a new one
-3      Git identity                 writes ``~/.gitconfig.local``: email, key, signing policy (always / only in
-                                    work repos under ``~/projects/work/`` / never); test-signs a commit; flags a
-                                    leftover ``~/projects/work/.gitconfig``
+3      Git identity                 writes ``~/.gitconfig.local``: email and signing key (signing is always on);
+                                    test-signs a commit; flags signing that is off, the old "sign only in work
+                                    repos" setup and a leftover ``~/projects/work/.gitconfig``
 4      GitHub                       ``gh auth login`` (browser); work: adds the personal account and switches back;
                                     optionally uploads the GPG key; flags leftover SSH keys
 5      Claude Code + Slack          checks Claude Code and its config; stores the Slack webhook (hidden input,
@@ -139,8 +139,8 @@ Set per-machine git identity
 | The tracked ``.gitconfig`` holds the public defaults (personal email, personal GPG key, signing on).
 | Anything machine-specific (e.g. a work identity on a work laptop) goes in ``~/.gitconfig.local``, which is
   **not tracked** and is included by ``.gitconfig`` after the defaults, so its values win.
-| Signing policy per machine: always, never, or **only in work repos** - for the latter ``~/.gitconfig.local`` sets
-  ``gpgsign = false`` and conditionally includes the tracked ``git/sign-commits.gitconfig`` for ``~/projects/work/``.
+| Every commit is signed, on every machine and in every repo: ``~/.gitconfig.local`` keeps ``gpgsign = true`` and
+  only picks the key. The push check below blocks unsigned commits.
 | Other **work-repo-only** settings (e.g. a ``core.excludesFile`` ignore list) go in the untracked
   ``~/.gitconfig.work-repos``, included for ``~/projects/work/`` too. Keep them there, not in ``~/.gitconfig.local``:
   a setting there applies to every repo, including this one.
@@ -161,7 +161,10 @@ Set per-machine git identity
   changes / outgoing commits - added lines, commit messages, new file names - for this machine's name, your
   login name, home paths, private IPs, private keys, tokens and webhooks, public SSH keys and key fingerprints,
   password-like values and secret-looking files, and blocks the commit / push if it finds any. The patterns live
-  in ``scripts/secret-scan``. Your ``user.name``, ``user.email`` and ``user.signingkey`` are always allowed. It is
+  in ``scripts/secret-scan``. Your ``user.name``, ``user.email`` and ``user.signingkey`` are always allowed. In
+  every repo, public or private, the push check also blocks commits you committed (your ``user.email`` or an
+  allowed ``authorEmail``) that have no signature, such as a history rewrite; re-sign them with
+  ``git rebase -f -S --rebase-merges @{u}``. Other people's commits are not checked. It is
   a named (config-based) hook, so each repo's own hooks still run; a git without config-based hooks ignores it
   (the guide, step 3, warns).
 

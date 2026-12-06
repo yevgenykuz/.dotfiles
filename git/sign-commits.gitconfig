@@ -1,9 +1,0 @@
-# ~/.dotfiles/git/sign-commits.gitconfig - tracked, public. Turns on commit signing, nothing else.
-# Not included by default: a machine's ~/.gitconfig.local includes it conditionally to sign only in some repos,
-# e.g. (written by dotfiles-guide, step 3, for the "sign only in work repos" policy):
-#   [includeIf "gitdir:~/projects/work/"]
-#     path = ~/.dotfiles/git/sign-commits.gitconfig
-#     path = ~/.gitconfig.work-repos      (untracked: other work-only settings)
-# The key used is user.signingkey from ~/.gitconfig.local (or the public default in ~/.dotfiles/.gitconfig).
-[commit]
-  gpgsign = true

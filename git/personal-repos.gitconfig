@@ -2,7 +2,6 @@
 # Included by ~/.dotfiles/.gitconfig (last, so it wins over ~/.gitconfig.local) for any repo with a remote there,
 # so a work machine whose ~/.gitconfig.local sets a work identity still commits to personal repos as this one.
 # GitHub shows a commit under the account that owns its author email, so a work email would show the work account.
-# Signing is left to the machine's policy (~/.gitconfig.local).
 [user]
   name = Yevgeny Kuznetsov
   email = yevgenyku@gmail.com

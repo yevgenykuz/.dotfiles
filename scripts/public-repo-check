@@ -12,6 +12,9 @@
 # At commit time a repo with no remote yet is skipped (the push check covers its first push).
 # Identity: where public-repo-check.authorEmail is set (git/personal-repos.gitconfig sets it for personal repos),
 # commits whose author or committer email isn't one of those values are blocked too, public or private repo.
+# Signatures: every repo, public or private. A push is blocked if it has a commit you committed (committer email
+# = your user.email or an authorEmail value) that has no signature: a rebase/amend without signing, or a history
+# rewrite (filter-repo, filter-branch), which never signs. Other people's commits (upstream, forks) are not checked.
 #
 #   git commit --no-verify / git push --no-verify     skip the check once
 #   git config hook.public-repo-check.enabled false   turn it off in one repo
@@ -69,6 +72,18 @@ bad_identities() {  # bad_identities <rev-list args...>: "<commit> author|commit
     allowed_email "$ce" || echo "  $h  committer $ce"
   done
 }
+own_email() {  # own_email <email>: true if it is your user.email or one of the authorEmail values
+  local mine
+  mine="$(git config --get user.email; git config --get-all public-repo-check.authorEmail)"
+  grep -qixF -- "$1" <<<"$mine"
+}
+unsigned_commits() {  # unsigned_commits <rev-list args...>: "  <commit>  <subject>" for yours without a signature
+  local h ce s
+  git log --format='%H %ce %s' "$@" 2>/dev/null | while read -r h ce s; do
+    own_email "$ce" || continue
+    grep -q '^gpgsig' <<<"$(git cat-file commit "$h" | sed '/^$/q')" || echo "  ${h:0:12}  $s"
+  done
+}
 identity_advice() {
   {
     echo "Allowed here (public-repo-check.authorEmail): $(git config --get-all public-repo-check.authorEmail | paste -sd' ' -)"
@@ -108,12 +123,13 @@ fi
 
 remote="$1" url="$2"
 vis="$(visibility "$url")"
-report="" ids=""
+report="" ids="" unsigned=""
 while read -r _ lsha _ rsha; do
   [ "$lsha" = "$ZERO" ] && continue                         # deleting a remote branch publishes nothing
   if [ "$rsha" = "$ZERO" ]; then range=("$lsha" --not "--remotes=$remote")   # new branch
   else range=("$rsha..$lsha"); fi
   out="$(bad_identities "${range[@]}")"; [ -n "$out" ] && ids="$ids$out"$'\n'
+  out="$(unsigned_commits "${range[@]}")"; [ -n "$out" ] && unsigned="$unsigned$out"$'\n'
   case "$vis" in private|internal) continue ;; esac
   out="$("$SCAN" --range "${range[@]}")"
   [ -n "$out" ] && report="$report$out"$'\n'
@@ -122,6 +138,16 @@ if [ -n "$ids" ]; then
   echo "public-repo-check: this push to $url has commits with an identity not allowed in this repo:" >&2
   printf '%s' "$ids" >&2
   identity_advice; exit 1
+fi
+if [ -n "$unsigned" ]; then
+  echo "public-repo-check: this push to $url has commits of yours without a signature:" >&2
+  printf '%s' "$unsigned" >&2
+  {
+    echo "All commits must be signed. Re-sign them before pushing (messages and authors are kept), e.g.:"
+    echo "  git rebase -f -S --rebase-merges <the last pushed commit, e.g. @{u}>"
+    echo "then check: git log --format='%h %G? %s' @{u}..   (G = good signature)"
+  } >&2
+  exit 1
 fi
 [ -z "$report" ] && exit 0
 echo "public-repo-check: this push to a ${vis/unknown/possibly public} repo ($url) would publish:" >&2
