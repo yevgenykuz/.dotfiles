@@ -10,6 +10,12 @@
 - Before an optional or preventive suggestion, decide whether it is worth it and check the current state of
   what it involves (e.g. whether a project is still maintained). If it isn't clearly worth it, leave it out.
 
+## Stay in scope
+- Answer what I asked, about this session's project. If the answer is "nothing" (no open PRs,
+  no failing checks, no issues), say so and stop. Don't widen the search to my other repos,
+  projects or accounts: I run a separate session for each project. If you think I meant
+  something wider, ask.
+
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
   trailer, no "Generated with Claude Code" line (also turned off in `~/.claude/settings.json`).
