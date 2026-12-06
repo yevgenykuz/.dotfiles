@@ -67,8 +67,9 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
   matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
-  fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`; its Bash checks are
-  heuristic. It also denies `claude-approve add|exclude|remove` in any Bash command (Claude may run
+  fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
+  project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
+  dir); its Bash checks are heuristic. It also denies `claude-approve add|exclude|remove` in any Bash command (Claude may run
   `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
   destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
   the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. Test a

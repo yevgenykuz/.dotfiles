@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook: confine all Claude work to explicitly approved folders.
+"""Claude Code PreToolUse hook: confine all Claude work to explicitly approved folders, and writes to the session's project.
 
 Tracked at ~/.dotfiles/claude/hooks/dir-guard.py; install.sh COPIES it to ~/.claude/hooks/dir-guard.py (a copy,
 not a symlink, so editing the repo version doesn't change the live guard until `install.sh --claude-only`).
@@ -17,6 +17,11 @@ Rules:
     session's project folder under ~/.claude/projects (transcripts, tool output, memory).
   * The guard, its list, and Claude's user settings are always protected. Claude may run the read-only
     `claude-approve check|list`; `claude-approve add|exclude|remove` in a Bash command is always denied.
+  * Writes stay in the session's project: the folder it started in (CLAUDE_PROJECT_DIR, which Claude Code
+    sets for hooks), its current folder, and the two built-in allowances above. Other approved folders are
+    read-only. Writes are: Edit/MultiEdit/Write/NotebookEdit, and in Bash, output redirects, the targets of
+    common file commands (rm, mv, cp, mkdir, touch, tee, sed -i, ...) and git commands other than read-only
+    ones (status, log, diff, ...), checked against the repo they run in (-C or the folder cd'd to).
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
@@ -44,7 +49,15 @@ CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
 PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "root")
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
 PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
-REDIRECTS = {">", ">>", "<", "&>", ">&", "<<<", "&>>"}
+REDIRECTS = {">", ">>", "<", "&>", ">&", "<<<", "&>>", ">|"}
+# Writes are allowed only in the session's project (CLAUDE_PROJECT_DIR), its current folder, its notes and temp dir
+WRITE_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
+WRITE_ALL = {"rm", "rmdir", "mv", "mkdir", "touch", "tee", "chmod", "chown", "chgrp", "truncate", "unlink", "shred",
+             "mkfifo"}
+WRITE_LAST = {"cp", "ln", "install", "rsync", "scp", "ditto"}  # the target: the last argument, or -t <dir>
+GIT_READ = {None, "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "ls-remote", "blame", "grep",
+            "describe", "shortlog", "cat-file", "reflog", "rev-list", "help", "version", "check-ignore",
+            "for-each-ref", "name-rev", "merge-base", "whatchanged", "var"}
 # claude-approve's list-changing subcommands are the user's alone; anywhere in a command, any path to the script
 APPROVE_CHANGE = re.compile(r"claude-approve[\"']?\s+[\"']?(add|exclude|remove)\b")
 
@@ -113,56 +126,138 @@ def looks_like_path(tok):
 
 
 def bash_paths(cmd, cwd):
-    """Yield resolved paths referenced by a shell command (best effort)."""
+    """Yield (resolved path, is_write) for paths referenced by a shell command (best effort)."""
     cmd = cmd.replace("\n", " ; ")  # newlines separate commands like ;
-    lex = shlex.shlex(cmd.replace("${HOME}", HOME).replace("$HOME", HOME), posix=True, punctuation_chars=";&|()<>")
+    cmd = cmd.replace("${HOME}", HOME).replace("$HOME", HOME)
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
         toks = list(lex)
-    except ValueError:  # unbalanced quotes: fall back to a plain split
-        toks = cmd.split()
-    at_cmd, prev, cur = True, None, cwd
+    except ValueError:  # unbalanced quotes (e.g. a heredoc body): split on whitespace and shell operators
+        toks = re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", cmd)
+    segments, seg = [], []
     for tok in toks:
-        if tok in SEPARATORS or set(tok) <= set(";&|()"):
-            at_cmd, prev = True, tok
+        if tok in SEPARATORS or (tok and set(tok) <= set(";&|()")):  # '' (an empty argument) is not one
+            segments.append(seg)
+            seg = []
+        else:
+            seg.append(tok)
+    segments.append(seg)
+    cur = cwd
+    for seg in segments:
+        found, cur = segment_paths(seg, cur)
+        yield from found
+
+
+def is_redirect(tok):
+    return tok.lstrip("0123456789") in REDIRECTS
+
+
+def segment_paths(seg, cur):
+    """Paths of one simple command: ([(path, is_write)], working dir after it)."""
+    found, words, name, redirect = [], [], None, None
+    for tok in seg:  # collect redirect targets, skip VAR=value and prefix commands, find the program
+        if is_redirect(tok):
+            redirect = tok.lstrip("0123456789")
             continue
-        if at_cmd:
+        if redirect:
+            if not tok.isdigit() and tok != "-":  # 2>&1, >&-: file descriptors, not files
+                found.append((real(tok, cur), redirect not in ("<", "<<<")))
+            redirect = None
+        elif name is None:
             if "=" in tok and not tok.startswith("=") and tok.split("=", 1)[0].isidentifier():
-                prev = tok
                 continue  # VAR=value prefix, command still to come
-            at_cmd = tok in PREFIX_CMDS
-            prev = tok
-            continue  # the program itself is not checked
-        is_redirect_target = prev in REDIRECTS or (prev and prev.rstrip("0123456789") in REDIRECTS)
-        for part in tok.split("="):
+            if tok not in PREFIX_CMDS:
+                name = os.path.basename(tok)  # the program itself is not checked
+        else:
+            words.append(tok)
+    writes = write_args(name, words)
+    new_cur = cur
+    for i, w in enumerate(words):
+        is_cd = name == "cd" and i == 0
+        for j, part in enumerate(w.split("=")):
             if not part:
                 continue
             candidate = part.startswith(("/", "~")) or ".." in part.split("/")
-            if not candidate and not (prev == "cd" or is_redirect_target):
+            if not (candidate or is_cd or i in writes):
                 continue
-            p = real(part, cur)
             if part.startswith("/") and not looks_like_path(part):
                 continue
-            yield p
-            if prev == "cd":
-                cur = p
-        prev = tok
+            p = real(part, cur)
+            found.append((p, i in writes and (name != "dd" or j > 0)))
+            if is_cd:
+                new_cur = p
+    if name == "git" and git_options(words)[1] not in GIT_READ:
+        found.append((git_dir(words, cur), True))
+    return found, new_cur
+
+
+def write_args(name, words):
+    """Indexes of the words a command writes to (best effort)."""
+    args = [i for i, w in enumerate(words) if not w.startswith("-")]
+    if name in WRITE_ALL:
+        return set(args)
+    if name == "sed" and any(w.startswith(("-i", "--in-place")) for w in words):
+        return set(args)
+    if name == "perl" and any(w.startswith("-") and not w.startswith("--") and "i" in w for w in words):
+        return set(args)
+    if name == "dd":
+        return {i for i, w in enumerate(words) if w.startswith("of=")}
+    if name in WRITE_LAST:
+        out = {i + 1 for i, w in enumerate(words[:-1]) if w in ("-t", "--target-directory")}
+        out |= {i for i, w in enumerate(words) if w.startswith("--target-directory=")}
+        return out or set(args[-1:])
+    return set()
+
+
+def git_options(words):
+    """(-C dirs, subcommand) of a git command."""
+    dirs, i = [], 0
+    while i < len(words):
+        w = words[i]
+        if w in ("-C", "-c", "--git-dir", "--work-tree"):
+            if w == "-C" and i + 1 < len(words):
+                dirs.append(words[i + 1])
+            i += 2
+        elif w.startswith("-"):
+            i += 1
+        else:
+            return dirs, w
+    return dirs, None
+
+
+def git_dir(words, cur):
+    for d in git_options(words)[0]:
+        cur = real(d, cur)
+    return cur
 
 
 def tool_paths(tool, ti, cwd):
+    """Yield (resolved path, is_write) for the paths a tool call touches."""
     if tool == "Bash" and isinstance(ti.get("command"), str):
         yield from bash_paths(ti["command"], cwd)
         return
+    write = tool in WRITE_TOOLS
     for k, v in ti.items():
         if isinstance(v, str) and (k in PATH_KEYS or (tool.startswith("mcp__") and any(s in k.lower() for s in ("path", "dir", "file")))):
-            yield real(v, cwd)
+            yield real(v, cwd), write
     pat = ti.get("pattern")
     if tool == "Glob" and isinstance(pat, str) and pat.startswith(("/", "~")):
         base = pat
         for ch in "*?[{":
             base = base.split(ch, 1)[0]
-        yield real(base or "/", cwd)
+        yield real(base or "/", cwd), False
+
+
+def write_verdict(p, roots):
+    """None if this session may write to p, else a reason string."""
+    if p in DEVICES or any(under(p, r) for r in roots):
+        return None
+    return (f"{p} is outside this session's project ({roots[0]}). A session changes files only in its own project "
+            f"(plus its notes and memory under ~/.claude/projects and Claude's temp dir); other approved folders are "
+            f"read-only. Don't work around this: tell the user what to change and where, and they will make the "
+            f"change from a session in that project")
 
 
 def deny(reason, hint=True):
@@ -193,10 +288,18 @@ def hook():
             if m:
                 deny(f"`claude-approve {m.group(1)}` changes the approved-folders list, which only the user may do; "
                      f"ask the user to run it (`claude-approve check|list` are fine)", hint=False)
-        for p in tool_paths(tool, ti, cwd):
+        project = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+        r = verdict(project, rules, extra)
+        if r:
+            deny(f"session project folder: {r}")
+        roots = [project, cwd] + CLAUDE_TMP + extra
+        for p, write in tool_paths(tool, ti, cwd):
             r = verdict(p, rules, extra)
             if r:
                 deny(r)
+            r = write_verdict(p, roots) if write else None
+            if r:
+                deny(r, hint=False)
     except SystemExit:
         raise
     except FileNotFoundError:

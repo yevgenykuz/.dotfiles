@@ -269,6 +269,11 @@ Approved folders
 * iCloud Drive (``~/Library/Mobile Documents``) and ``~/Library/CloudStorage`` (OneDrive, Google Drive, Dropbox)
   are always blocked; if iCloud "Desktop & Documents" sync is on, don't approve ``~/Desktop`` / ``~/Documents``
 * exclusions win over approvals; symlinks and ``..`` are resolved, so they can't escape
+* writes stay in the session's own project (the folder it started in, ``CLAUDE_PROJECT_DIR``, or its current
+  folder) plus its notes/memory under ``~/.claude/projects`` and Claude's temp dir; other approved folders are
+  read-only for that session. File-writing tools are always checked; in shell commands, redirects, common file
+  commands (``rm``, ``mv``, ``cp``, ``mkdir``, ``tee``, ``sed -i``, ...) and non-read-only ``git`` commands are
+  checked by best effort. A change another project needs is made from a session in that project
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
 * Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
   (deny rules + the guard). It may run the read-only ``check`` / ``list``, and is told to before asking you to

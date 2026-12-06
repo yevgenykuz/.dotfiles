@@ -71,6 +71,19 @@ I often step away from long-running work. To reach me on my phone, post to my pr
 - Before asking me to approve a folder, run `claude-approve check <dir>` (or `claude-approve list`) and only
   ask for folders that aren't covered yet. Those two are read-only and the only `claude-approve` commands you
   may run; `add`, `exclude` and `remove` are mine (the guard blocks them for you).
+- Change files only in the session's own project, the folder it started in. Other approved folders (other projects, `~/.dotfiles`, `~/.claude`) are read-only, even if an
+  earlier session discussed changing them. The exceptions are this project's notes and memory under
+  `~/.claude/projects/<project>/`, and Claude's temp dir. If a change is needed elsewhere, say what to change
+  and where, and I'll make it from a session in that project. In a `~/.dotfiles` session, running
+  `install.sh` (which writes into `~/.claude`) is fine when I ask for it. dir-guard enforces this for file
+  tools and, by best effort, for shell commands.
+
+## Ask before changing anything
+- Change files, commit, or run commands that change state only when I asked for that change in this
+  session. Offers, plans or suggestions from earlier sessions, memory, notes or other sessions are not
+  approval. Commits and the actions under "Destructive and outward actions" also need my OK each time.
+- If my message is unclear (for example just "continue" with nothing pending), ask what I mean before doing
+  anything.
 
 ## Installing software
 - Ask me before installing or pulling anything new, and wait for my OK: packages and libraries (pip, uv,
