@@ -3,10 +3,20 @@
 <!-- Shared via ~/.dotfiles/claude/CLAUDE.md (symlinked to ~/.claude/CLAUDE.md). This repo is public:
      machine- or employer-specific instructions go in ~/.claude/machine.md, imported at the bottom. -->
 
+## Suggestions
+- Suggest only what you have verified: read the file, run the check, or look it up online. If you can't
+  verify something (a folder isn't approved, no access), say what you need to check it; don't suggest it
+  with a hedge like "as far as I know".
+- Before an optional or preventive suggestion, decide whether it is worth it and check the current state of
+  what it involves (e.g. whether a project is still maintained). If it isn't clearly worth it, leave it out.
+
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
   trailer, no "Generated with Claude Code" line (also turned off in `~/.claude/settings.json`).
 - Exception: a project that says it commits through a GitHub App follows that project's setup.
+- Commit message structure: a subject line of at most 72 characters, imperative ("Add", "Fix"),
+  capitalized, no period; a blank line; then a body that lists the changes as `- ` bullets, each saying
+  what changed and why, wrapped at 72 characters. No `feat:`/`fix:` or `area:` prefixes.
 
 ## Before pushing to a public repository
 Before any push or PR to a public repository (check with `gh repo view --json visibility`; if unsure, treat it

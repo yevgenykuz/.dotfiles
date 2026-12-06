@@ -18,6 +18,6 @@ echo -e "\e[91;1mUpdating vim plugins... \e[0m"
 vim +PlugUpgrade +PlugInstall +PlugUpdate +PlugClean! +qall!
 
 echo -e "\e[91;1mUpdating oh-my-zsh... \e[0m"
-env ZSH="$HOME/.oh-my-zsh" sh "$HOME/.oh-my-zsh/tools/upgrade.sh" --unattended
+env ZSH="$HOME/.oh-my-zsh" sh "$HOME/.oh-my-zsh/tools/upgrade.sh"
 
 echo -e "\e[92;1mDone ! \e[0m"

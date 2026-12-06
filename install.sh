@@ -496,10 +496,8 @@ function beautify_shell() {
   # no published checksum (tracks master): HTTPS, complete download before it runs
   [ ! -d "$HOME/.oh-my-zsh" ] && \
 run_fetched https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh sh --unattended || true
-  # Install Zsh syntax highlighting
-  rm -rf $HOME/.oh-my-zsh/plugins/zsh-syntax-highlighting 2>/dev/null || true
-  git clone --depth=1 https://github.com/zsh-users/zsh-syntax-highlighting.git \
-$HOME/.oh-my-zsh/plugins/zsh-syntax-highlighting
+  # zsh-syntax-highlighting ships with oh-my-zsh (since 2026-09) and updates with it: don't clone it into
+  # oh-my-zsh's plugins/ (a clone there makes oh-my-zsh's update abort).
   # Install powerlevel10k theme
   [ ! -d "$HOME/.oh-my-zsh/themes/powerlevel10k" ] && git clone --depth=1 \
 https://github.com/romkatv/powerlevel10k.git $HOME/.oh-my-zsh/themes/powerlevel10k || true
