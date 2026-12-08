@@ -18,7 +18,7 @@ update_system                 # on PATH via scripts/; brew/apt update+upgrade+cl
 vim +PlugInstall +qall!       # reinstall vim plugins (vim-plug)
 zsh ~/.dotfiles/sdkman.sh     # SDKMAN + latest Temurin JDK 11/17/21/25 (25 default, old builds pruned) + maven + gradle
 bash ~/.dotfiles/install.sh --claude-only   # re-apply only the Claude Code config
-dotfiles-guide [--status]     # guided post-install setup (GPG, git identity, gh, Claude, Slack, folders, Touch ID)
+dotfiles-guide [--status]     # guided post-install setup (GPG, git identity, gh, Claude, Slack, folders, Touch ID, brain)
 dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key (default: one per machine, step 9)
 dotfiles-guide --security    # read-only security check (macOS posture on Macs; SSH, history, leftover secrets)
 secret-scan --range <revs> | --staged | --files <path>...   # the pattern scanner behind the git hooks
@@ -69,8 +69,9 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
-  dir); its Bash checks are heuristic. It also denies `claude-approve add|exclude|remove` in any Bash command (Claude may run
-  `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
+  dir); its Bash checks are heuristic. Writes under the brain vault (`~/projects/brain`, or
+  `$CLAUDE_BRAIN_DIR`) are never allowed silently: from any session, they return a permission "ask". It also
+  denies `claude-approve add|exclude|remove` in any Bash command (Claude may run `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
   destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
   the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. Test a
   command with `--test '<cmd>'`. Keep both hooks dependency-free Python 3.
@@ -80,6 +81,8 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   change anything. Everything interactive (browser logins, secrets, key creation/import) belongs here,
   not in `install.sh`. It writes all the machine's untracked files. On macOS it also sets up Touch ID
   (`/etc/pam.d/sudo_local` via sudo, and a Secure Enclave SSH key + a block in `~/.ssh/config`).
+  Step 11 creates Claude's brain, `~/projects/brain`: a private Obsidian vault (and git repo, pushed to a
+  private repo on personal machines) whose `INDEX.md` `claude/CLAUDE.md` imports. It is never part of this repo.
 
 - **Every file explains itself**: tracked and generated files start with a header saying what the file
   is for, where it lives / is linked, and who writes it. Keep that up when adding or generating files.

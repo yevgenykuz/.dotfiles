@@ -13,6 +13,7 @@
 #   ~/.claude/approved-dirs                  folders Claude may work in    (step 7, via claude-approve)
 #   /etc/pam.d/sudo_local                    Touch ID for sudo (macOS)     (step 9, via sudo)
 #   ~/.ssh/config                            Touch ID SSH key block (macOS) (step 9, appended once)
+#   ~/projects/brain/                        Claude's shared notes vault   (step 11; git repo, private remote)
 # plus state kept by other tools: GPG keys (step 2), gh logins in the Keychain (step 4), GOPRIVATE (step 8),
 # the Touch ID SSH key in the Secure Enclave and its handle ~/.ssh/id_ecdsa_sk_rk_ssh-<host> (step 9).
 #
@@ -695,9 +696,98 @@ step_security() {
   [ $SEC_OPEN -eq 0 ] || LEFT+=("security check ($SEC_OPEN)")
 }
 
-# ------------------------------------------------------------------------------------ 11. manual steps
+# -------------------------------------------------------------------- 11. Claude's brain (Obsidian vault)
+# Claude's shared notes across projects (see "Brain" in claude/CLAUDE.md). A private vault: never in the
+# public dotfiles repo. Every Claude write to it is asked (dir-guard). On a personal machine it is pushed to a
+# PRIVATE repo of the personal GitHub account; a work machine keeps its own vault, never pushed there.
+BRAIN_DIR="$HOME/projects/brain"
+BRAIN_FOLDERS=(me practices tools gotchas projects)
+brain_note_count() { find "$BRAIN_DIR" -name '*.md' -not -path '*/.obsidian/*' -not -name README.md -not -name INDEX.md 2>/dev/null | wc -l | tr -d ' '; }
+brain_create() {
+  local f
+  mkdir -p "$BRAIN_DIR" && for f in "${BRAIN_FOLDERS[@]}"; do mkdir -p "$BRAIN_DIR/$f"; done
+  [ -f "$BRAIN_DIR/README.md" ] || cat > "$BRAIN_DIR/README.md" <<EOF
+# Brain
+
+Claude Code's shared notes across all projects on this machine, kept as an Obsidian vault
+(open this folder with "Open folder as vault"). Created by dotfiles-guide (step 11) on $TODAY.
+
+- Written by Claude, only with your OK: dir-guard asks you before every write here, from any session.
+- Read by every Claude session: \`INDEX.md\` is imported by \`~/.claude/CLAUDE.md\`; notes are read on demand.
+- Rules that must always apply stay in \`~/.claude/CLAUDE.md\`; facts about one project stay in that
+  project's memory. This vault holds what helps across projects.
+- Private: never copy it into a public repo. On a personal machine it is pushed to a private GitHub repo.
+
+| Folder | Holds |
+|---|---|
+| \`me/\` | facts about you that matter in every project |
+| \`practices/\` | how you want work done, with the background of the CLAUDE.md rules |
+| \`tools/\` | notes per tool (git, gh, maven, vim, ...) |
+| \`gotchas/\` | traps hit and their fixes |
+| \`projects/\` | one short note per project: what it is, where it lives |
+
+A note is Markdown with frontmatter (\`name\`, \`description\`, \`category\`, \`tags\`, \`source\`, \`last_checked\`)
+and \`[[name]]\` links, and has one line in \`INDEX.md\`.
+EOF
+  [ -f "$BRAIN_DIR/INDEX.md" ] || cat > "$BRAIN_DIR/INDEX.md" <<EOF
+# Brain index
+
+<!-- ~/projects/brain/INDEX.md - one line per note: - [Title](folder/note.md) — hook. Imported into every
+     Claude session by ~/.claude/CLAUDE.md, so keep it short. Kept up to date by Claude, with your OK. -->
+EOF
+  [ -f "$BRAIN_DIR/.gitignore" ] || cat > "$BRAIN_DIR/.gitignore" <<EOF
+# ~/projects/brain/.gitignore - Obsidian's settings in .obsidian/ are tracked; its window layout is not
+# (it changes on every click). Created by dotfiles-guide (step 11).
+.obsidian/workspace*
+.DS_Store
+EOF
+  if [ ! -d "$BRAIN_DIR/.git" ]; then
+    git -C "$BRAIN_DIR" init -q -b main && git -C "$BRAIN_DIR" add -A \
+      && git -C "$BRAIN_DIR" commit -q -m "Create the brain vault" -m "- Add README, INDEX and .gitignore (dotfiles-guide step 11)" \
+      && ok "created $BRAIN_DIR (git repo, first commit signed by your git config)"
+  fi
+}
+step_brain() {
+  step "11. Claude's brain (~/projects/brain, an Obsidian vault)"
+  info "Notes Claude shares across projects. Claude reads them in every session and changes them only with your OK."
+  if [ -f "$BRAIN_DIR/INDEX.md" ] && [ -d "$BRAIN_DIR/.git" ]; then ok "vault exists ($(brain_note_count) notes)"
+  else
+    todo "no vault yet (Claude sessions import its INDEX.md once it exists)"
+    offer "Claude brain" "Create it now?" && brain_create
+  fi
+  if [ $IS_MAC = 1 ]; then
+    if [ -d /Applications/Obsidian.app ]; then ok "Obsidian installed"
+    else todo "Obsidian not installed: brew install --cask obsidian (also in install.sh)"; LEFT+=("Obsidian"); fi
+  fi
+  [ -d "$BRAIN_DIR/.git" ] || return
+  local url vis
+  url="$(git -C "$BRAIN_DIR" remote get-url origin 2>/dev/null || true)"
+  if [ -n "$url" ]; then
+    vis="$( have gh && gh repo view "$url" --json visibility --jq .visibility 2>/dev/null || true)"
+    case "$vis" in
+      PRIVATE) ok "remote: $url (private)" ;;
+      "")      todo "remote: $url (couldn't check that it is private: gh repo view failed)"; LEFT+=("brain remote check") ;;
+      *)       todo "remote: $url is $vis - make it private now (gh repo edit --visibility private)"; LEFT+=("brain remote PRIVATE") ;;
+    esac
+    return
+  fi
+  if [ "$(role)" = work ]; then info "Work machine: the vault stays local (never pushed to the personal account)."; return; fi
+  todo "no GitHub remote (backup, and the same brain on your other personal machines)"
+  if ! have gh; then info "gh not installed: run this step again after step 4."; LEFT+=("brain remote"); return; fi
+  local active; active="$(gh api user --jq .login 2>/dev/null || true)"
+  if [ "$active" != "$PERSONAL_GH" ]; then
+    info "gh's active account is '${active:-none}', not $PERSONAL_GH: gh auth switch --user $PERSONAL_GH, then re-run."
+    LEFT+=("brain remote"); return
+  fi
+  offer "brain remote" "Create the PRIVATE repo github.com/$PERSONAL_GH/brain and push to it?" || return
+  if gh repo create "$PERSONAL_GH/brain" --private --disable-wiki --source "$BRAIN_DIR" --remote origin --push \
+    --description "Claude Code's shared notes (Obsidian vault). Private."; then ok "pushed to a private repo"
+  else todo "gh repo create failed"; LEFT+=("brain remote"); fi
+}
+
+# ------------------------------------------------------------------------------------ 12. manual steps
 step_manual() {
-  step "11. Manual steps (README.rst)"
+  step "12. Manual steps (README.rst)"
   if [ $IS_MAC = 1 ]; then
     info "- 'Appendix: MacOS': system settings, Finder, iTerm2 profile import (~/.dotfiles/.local/iterm2-profiles)"
     info "- iTerm2 default window arrangement"
@@ -705,6 +795,7 @@ step_manual() {
     info "- 'Appendix: Linux Mint': keyboard layouts, preferred apps, applets"
   fi
   info "- Run 'claude' once to log in; reboot to apply shell/tmux changes"
+  [ $IS_MAC = 1 ] && info "- Obsidian: 'Open folder as vault' > ~/projects/brain"
 }
 
 # --------------------------------------------------------- --new-ssh-key <name>: an extra Touch ID SSH key
@@ -753,7 +844,7 @@ if [ "${1:-}" = "--new-ssh-key" ]; then new_ssh_key "${2:-}"; exit $?; fi
 if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
 bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
 info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"
-step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_manual
+step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_brain; step_manual
 echo
 if [ ${#LEFT[@]} -eq 0 ]; then bold "All steps done."
 else bold "Still open: $(IFS=,; echo "${LEFT[*]}" | sed 's/,/, /g')"; info "Run dotfiles-guide again when ready."; fi

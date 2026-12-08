@@ -312,6 +312,7 @@ function install_macos_packages() {
     keka kekaexternalhelper
     iterm2
     macvim textmate syntax-highlight
+    obsidian
     vlc gimp
     drawio
     zoom

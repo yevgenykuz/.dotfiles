@@ -126,7 +126,12 @@ Step   What                         What it does / asks
                                     account, auto login. All OSes: SSH client settings and permissions, shell
                                     history, credentials left in shell history or Claude Code's transcripts
                                     (masked). Changes nothing
-11     Manual leftovers             points to the appendices below
+11     Claude's brain               creates ``~/projects/brain``, Claude's shared notes across projects (an Obsidian
+                                    vault: README, INDEX, folders, a git repo with a signed first commit); checks
+                                    Obsidian (macOS); personal machines: offers to create the **private** GitHub
+                                    repo ``brain`` and push, and checks that its remote stays private. See
+                                    `Brain (shared notes)`_
+12     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
 | Every file the guide creates starts with a comment saying what it is for, who wrote it and when.
@@ -201,7 +206,7 @@ Claude Code
 Files
 -----
 * ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, Slack alerts, folders, installs);
-  imports ``~/.claude/machine.md``
+  imports ``~/.claude/machine.md`` and the brain's ``~/projects/brain/INDEX.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
 * ``~/.claude/hooks/dir-guard.py`` and ``risk-guard.py`` - **copied**: the folder guard and the risky-command guard
@@ -277,6 +282,8 @@ Approved folders
   read-only for that session. File-writing tools are always checked; in shell commands, redirects, common file
   commands (``rm``, ``mv``, ``cp``, ``mkdir``, ``tee``, ``sed -i``, ...) and non-read-only ``git`` commands are
   checked by best effort. A change another project needs is made from a session in that project
+* writes to the brain (``~/projects/brain``) are the exception: allowed from any session, but every one
+  **asks you**, even in a session opened in the brain itself
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
 * Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
   (deny rules + the guard). It may run the read-only ``check`` / ``list``, and is told to before asking you to
@@ -292,6 +299,19 @@ Approved folders
 
 | **Limit:** shell commands are checked by best effort, not sandboxed. File tools (Read/Edit/Write/Glob/Grep) are
   always checked.
+
+Brain (shared notes)
+--------------------
+| ``~/projects/brain`` is an Obsidian vault of what Claude learns that helps across projects: ``me/``,
+  ``practices/``, ``tools/``, ``gotchas/``, ``projects/``. The guided setup (step 11) creates it.
+| Every session loads only its ``INDEX.md`` (one line per note, imported by ``~/.claude/CLAUDE.md``) and reads a
+  note when its topic comes up. Rules that must always apply stay in ``CLAUDE.md``; facts about one project stay
+  in that project's memory.
+| Claude shows you a note before writing it, and ``dir-guard.py`` asks you again for every write there.
+| On a personal machine it is pushed to a **private** repo of the personal GitHub account (keep it private:
+  ``public-repo-check`` only scans public repos). A work machine keeps its own vault, never pushed there.
+| Obsidian (``brew install --cask obsidian``, in ``install.sh`` on macOS): "Open folder as vault" > ``~/projects/brain``.
+  Its settings in ``.obsidian/`` are tracked; its window layout (``workspace*``) is not.
 
 
 Appendix: MacOS

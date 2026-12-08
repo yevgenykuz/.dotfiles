@@ -57,6 +57,22 @@ as public), whether I push or you do, review everything the push would publish, 
   (or `/compact` to continue the same work). First make sure anything worth keeping is committed or in
   `<project>/notes/`, and say so.
 
+## Brain (shared notes across projects)
+- `~/projects/brain` is your Obsidian vault of knowledge that holds across projects: `me/` (facts about me),
+  `practices/` (how I want work done, with the background of the rules here), `tools/`, `gotchas/` and
+  `projects/` (one short note per project). Its index is imported at the bottom of this file. When a topic
+  comes up that a note covers, read that note before acting.
+- What goes where: rules that must always apply stay in this file. Facts about one project go in that
+  project's memory. The brain gets lessons that would help in other projects. Never secrets, hostnames, or
+  work/customer names.
+- Notes are Markdown with frontmatter (`name`, `description`, `category`, `tags`, `source`: project and date,
+  `last_checked`) and `[[name]]` links. One fact per note; update an existing note rather than adding a
+  near-duplicate. Every note has a line in `INDEX.md`: `- [Title](folder/note.md) — hook`.
+- Change the brain only with my OK: first show me the note (or the change) and why. dir-guard asks me
+  again for every write there, from any session. When a note turns out wrong or stale, propose fixing or
+  deleting it.
+- It is a private GitHub repo. Commit and push only with my OK, and only to that private repo.
+
 ## Notifying me (Slack)
 I often step away from long-running work. To reach me on my phone, post to my private Slack channel:
 
@@ -81,9 +97,10 @@ I often step away from long-running work. To reach me on my phone, post to my pr
 - Before asking me to approve a folder, run `claude-approve check <dir>` (or `claude-approve list`) and only
   ask for folders that aren't covered yet. Those two are read-only and the only `claude-approve` commands you
   may run; `add`, `exclude` and `remove` are mine (the guard blocks them for you).
-- Change files only in the session's own project, the folder it started in. Other approved folders (other projects, `~/.dotfiles`, `~/.claude`) are read-only, even if an
-  earlier session discussed changing them. The exceptions are this project's notes and memory under
-  `~/.claude/projects/<project>/`, and Claude's temp dir. If a change is needed elsewhere, say what to change
+- Change files only in the session's own project, the folder it started in. Other approved folders (other
+  projects, `~/.dotfiles`, `~/.claude`) are read-only, even if an earlier session discussed changing them.
+  The exceptions are this project's notes and memory under `~/.claude/projects/<project>/`, Claude's temp
+  dir, and the brain (each write asked, see above). If a change is needed elsewhere, say what to change
   and where, and I'll make it from a session in that project. In a `~/.dotfiles` session, running
   `install.sh` (which writes into `~/.claude`) is fine when I ask for it. dir-guard enforces this for file
   tools and, by best effort, for shell commands.
@@ -121,3 +138,4 @@ I often step away from long-running work. To reach me on my phone, post to my pr
   weren't there.
 
 @~/.claude/machine.md
+@~/projects/brain/INDEX.md

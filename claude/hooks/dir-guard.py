@@ -22,13 +22,17 @@ Rules:
     read-only. Writes are: Edit/MultiEdit/Write/NotebookEdit, and in Bash, output redirects, the targets of
     common file commands (rm, mv, cp, mkdir, touch, tee, sed -i, ...) and git commands other than read-only
     ones (status, log, diff, ...), checked against the repo they run in (-C or the folder cd'd to).
+  * The brain (~/projects/brain, or $CLAUDE_BRAIN_DIR) is Claude's shared Obsidian vault of cross-project
+    knowledge. Any session may read it (when approved, like any folder), and every write to it, from any session
+    (including one opened in the brain) and by any tool, makes Claude Code ask the user, never allowed silently.
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
 Bash commands are checked by best effort, not sandboxed.
 
 Usage:
-  dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny
+  dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny,
+                            exit 0 + a permissionDecision "ask" JSON on stdout = ask the user (brain writes)
   dir-guard.py --check P    exit 0 if P is an allowed location, 1 otherwise (prints the reason)
   dir-guard.py --list       show the effective approved / excluded / ignored entries
 """
@@ -46,6 +50,8 @@ DEVICES = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", 
 PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
              os.path.join(HOME, ".claude", "settings.json"), os.path.join(HOME, ".claude", "settings.machine.json")]
 CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
+# Claude's shared knowledge vault: writes there always need the user's OK (an "ask"), from every session
+BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
 PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "root")
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
 PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
@@ -122,6 +128,8 @@ def looks_like_path(tok):
     for ch in "*?[{":
         head = head.split(ch, 1)[0]
     head = head.rstrip("/") or "/"
+    if under(os.path.realpath(head), BRAIN):  # a brain path always counts, even in folders not created yet
+        return True
     return os.path.exists(head) or os.path.isdir(os.path.dirname(head))
 
 
@@ -270,6 +278,16 @@ def deny(reason, hint=True):
     sys.exit(2)
 
 
+def ask(reason):
+    """Make Claude Code ask the user before the call (same output as risk-guard.py's "ask")."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "ask",
+        "permissionDecisionReason": f"dir-guard: {reason}",
+    }}))
+    sys.exit(0)
+
+
 def hook():
     try:
         data = json.load(sys.stdin)
@@ -293,13 +311,20 @@ def hook():
         if r:
             deny(f"session project folder: {r}")
         roots = [project, cwd] + CLAUDE_TMP + extra
+        brain_writes = []
         for p, write in tool_paths(tool, ti, cwd):
             r = verdict(p, rules, extra)
             if r:
                 deny(r)
+            if write and under(p, BRAIN):  # never allowed silently, not even in a session opened in the brain
+                brain_writes.append(p)
+                continue
             r = write_verdict(p, roots) if write else None
             if r:
                 deny(r, hint=False)
+        if brain_writes:  # only after every path passed: a call that also breaks a rule is denied, not asked
+            ask(f"Change to the brain (Claude's shared notes): {', '.join(sorted(set(brain_writes)))}. Approve only "
+                f"if you agreed to this change")
     except SystemExit:
         raise
     except FileNotFoundError:
