@@ -167,6 +167,11 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
 - `README.rst` (reStructuredText, not Markdown) documents the manual, non-scriptable setup
   steps (macOS system prefs, SSH/GPG key creation, iTerm2 GUI settings). Update it when
   manual steps change.
+- Guard changes (`claude/hooks/risk-guard.py`, `dir-guard.py`): passing `claude/tests/` is not enough. When a
+  change makes a guard ask or block less, say in the report what newly passes. Before calling it done, try to get
+  around it with `--test` (other tools that run their arguments as commands, other quoting, `sudo`/`env`
+  prefixes), add what you find as test cases, and list what you tried (background: brain note
+  `probe-guard-changes`).
 
 ## Repo hygiene
 
