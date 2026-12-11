@@ -25,6 +25,10 @@ Rules:
   * The brain (~/projects/brain, or $CLAUDE_BRAIN_DIR) is Claude's shared Obsidian vault of cross-project
     knowledge. Any session may read it (when approved, like any folder), and every write to it, from any session
     (including one opened in the brain) and by any tool, makes Claude Code ask the user, never allowed silently.
+  * Live Claude config is asked the same way: writes to the files ~/.claude/CLAUDE.md, ~/.claude/statusline.sh,
+    ~/.config/claude-alerts/notify.sh and ~/.claude/skills/*/SKILL.md point to (symlinks into ~/.dotfiles/claude, so
+    editing the repo copy changes them at once), and to any project's .claude/settings*.json, .claude/hooks/ and
+    .mcp.json. These still have to pass every other rule (a write outside the session's project is denied).
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
@@ -32,10 +36,11 @@ Bash commands are checked by best effort, not sandboxed.
 
 Usage:
   dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny,
-                            exit 0 + a permissionDecision "ask" JSON on stdout = ask the user (brain writes)
+                            exit 0 + a permissionDecision "ask" JSON on stdout = ask the user (brain, live config)
   dir-guard.py --check P    exit 0 if P is an allowed location, 1 otherwise (prints the reason)
   dir-guard.py --list       show the effective approved / excluded / ignored entries
 """
+import glob
 import json
 import os
 import re
@@ -52,6 +57,9 @@ PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
 CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
 # Claude's shared knowledge vault: writes there always need the user's OK (an "ask"), from every session
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
+LIVE_LINKS = [os.path.join(HOME, ".claude", "CLAUDE.md"), os.path.join(HOME, ".claude", "statusline.sh"),
+              os.path.join(HOME, ".config", "claude-alerts", "notify.sh"),
+              os.path.join(HOME, ".claude", "skills", "*", "SKILL.md")]
 PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "root")
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
 PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
@@ -258,6 +266,20 @@ def tool_paths(tool, ti, cwd):
         yield real(base or "/", cwd), False
 
 
+def live_config(p, live):
+    """A description if p is live Claude config (asked on write), else None."""
+    if p in live:
+        return "global Claude config"
+    parts = p.split(os.sep)
+    if parts[-1] == ".mcp.json":
+        return "project MCP servers"
+    for i, part in enumerate(parts[:-1]):
+        if part == ".claude" and (parts[i + 1] == "hooks"
+                                  or (i + 2 == len(parts) and re.fullmatch(r"settings.*\.json", parts[i + 1]))):
+            return "project Claude settings/hooks"
+    return None
+
+
 def write_verdict(p, roots):
     """None if this session may write to p, else a reason string."""
     if p in DEVICES or any(under(p, r) for r in roots):
@@ -271,9 +293,10 @@ def write_verdict(p, roots):
 def deny(reason, hint=True):
     msg = f"Blocked by dir-guard: {reason}."
     if hint:
-        msg += (" Folders must be approved explicitly with `claude-approve add <dir>` (run by the user, not by "
-                "Claude). Before asking for one, check what is already covered: `claude-approve check <dir>` "
-                "or `claude-approve list` (read-only, allowed).")
+        msg += (" Don't work around this. Folders must be approved explicitly with `claude-approve add <dir>` (run "
+                "by the user, not by Claude). First check what is already covered: `claude-approve check <dir>` "
+                "or `claude-approve list` (read-only, allowed); then tell the user which folder you need and why, "
+                "and let them decide.")
     print(msg, file=sys.stderr)
     sys.exit(2)
 
@@ -311,7 +334,8 @@ def hook():
         if r:
             deny(f"session project folder: {r}")
         roots = [project, cwd] + CLAUDE_TMP + extra
-        brain_writes = []
+        brain_writes, config_writes = [], []
+        live = {os.path.realpath(f) for pattern in LIVE_LINKS for f in (glob.glob(pattern) or [pattern])}
         for p, write in tool_paths(tool, ti, cwd):
             r = verdict(p, rules, extra)
             if r:
@@ -322,9 +346,17 @@ def hook():
             r = write_verdict(p, roots) if write else None
             if r:
                 deny(r, hint=False)
-        if brain_writes:  # only after every path passed: a call that also breaks a rule is denied, not asked
-            ask(f"Change to the brain (Claude's shared notes): {', '.join(sorted(set(brain_writes)))}. Approve only "
-                f"if you agreed to this change")
+            what = live_config(p, live) if write else None
+            if what:
+                config_writes.append(f"{p} ({what})")
+        # only after every path passed: a call that also breaks a rule is denied, not asked
+        asks = []
+        if brain_writes:
+            asks.append(f"Change to the brain (Claude's shared notes): {', '.join(sorted(set(brain_writes)))}")
+        if config_writes:
+            asks.append(f"Change to live Claude config: {', '.join(sorted(set(config_writes)))}")
+        if asks:
+            ask(". ".join(asks) + ". Approve only if you agreed to this change")
     except SystemExit:
         raise
     except FileNotFoundError:

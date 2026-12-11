@@ -27,6 +27,7 @@
       "Read(~/.config/claude-alerts/slack_webhook)",
       "Read(~/.gitconfig.local)",
       "Read(**/.env)",
+      "Read(**/.env.*)",
       "Bash(claude-approve add*)",
       "Bash(claude-approve exclude*)",
       "Bash(claude-approve remove*)",
@@ -78,7 +79,8 @@
       { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
       { "matcher": "elicitation_dialog", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
       { "matcher": "elicitation_url_dialog", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
-      { "matcher": "agent_needs_input", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] }
+      { "matcher": "agent_needs_input", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] },
+      { "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "~/.config/claude-alerts/notify.sh --hook" }] }
     ]
   }
 }

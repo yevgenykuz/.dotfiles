@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # ~/.dotfiles/claude/alerts/notify.sh -> symlinked to ~/.config/claude-alerts/notify.sh by install.sh.
-# What it is for: lets Claude Code (and you) reach your phone. Claude runs it when a long job finishes or it is
-# blocked (rule in ~/.claude/CLAUDE.md), and Notification hooks in ~/.claude/settings.json run it with --hook
-# when a session waits for a permission or an answer. Each machine posts to its own Slack workspace: only the
-# untracked webhook file differs (written by dotfiles-guide, step 5).
+# What it is for: lets Claude Code reach your phone. Notification hooks in ~/.claude/settings.json (from
+# claude/settings.base.json) run it with --hook when a session waits for a permission or an answer, or has sat
+# idle waiting for your next prompt (a finished job, a question for you). Each machine posts to its own Slack
+# workspace: only the untracked webhook file differs (written by dotfiles-guide, step 5).
 # Send a one-line message to the private Slack channel behind ~/.config/claude-alerts/slack_webhook.
-#   notify.sh "message"        from any Claude Code session (message is prefixed with the session's folder)
+#   notify.sh "message"        by hand, e.g. a test (message is prefixed with the current folder's name)
 #   notify.sh --hook           as a Claude Code Notification hook (reads the hook JSON from stdin)
-# The webhook URL is a secret: it is only read from the file, never printed.
+# The webhook URL is a secret: it is only read from the file, never printed, and handed to curl on stdin (as a
+# curl config line), not as an argument, so it doesn't show in `ps`.
 set -euo pipefail
 # The file may start with comment lines; the URL is its first line starting with https://
 url="$(grep -m1 '^https://' "$HOME/.config/claude-alerts/slack_webhook" | tr -d '[:space:]')"
+# It goes into a quoted curl config value: refuse anything that could break out of the quotes
+if ! [[ "$url" =~ ^https://[A-Za-z0-9._~:/?#@!\&\'()*+,\;=%-]+$ ]]; then
+  echo "notify.sh: no usable https:// URL in ~/.config/claude-alerts/slack_webhook" >&2
+  exit 1
+fi
 if [ "${1:-}" = "--hook" ]; then
   read -r -d '' input || true
   where="$(printf '%s' "$input" | python3 -c 'import json,os,sys
@@ -25,4 +31,5 @@ else
   msg="[$(basename "$PWD")] ${1:-Claude Code needs your attention}"
 fi
 payload="$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1][:1500]}))' "$msg")"
-curl -sS -o /dev/null --max-time 10 -X POST -H 'Content-type: application/json' --data "$payload" "$url" || true
+printf 'url = "%s"\n' "$url" |
+  curl -sS -o /dev/null --max-time 10 -X POST -H 'Content-type: application/json' --data "$payload" -K - || true

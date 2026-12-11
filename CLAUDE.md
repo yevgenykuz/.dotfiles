@@ -25,7 +25,9 @@ secret-scan --range <revs> | --staged | --files <path>...   # the pattern scanne
 claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
 ```
 
-There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test runner.
+There is no lint target. The only tests cover the Claude Code baseline:
+`python3 claude/tests/test_claude_config.py` (risk-guard, dir-guard, notify.sh, settings, `install.sh --claude-only`,
+all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a test runner.
 
 ## Architecture
 
@@ -62,7 +64,8 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   Don't replace these with direct installs.
 
 - **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
-  `CLAUDE.md`, `alerts/notify.sh` and `statusline.sh` (the quota + context status line) are symlinked,
+  `CLAUDE.md`, `alerts/notify.sh`, `statusline.sh` (the quota + context status line) and each
+  `skills/<name>/SKILL.md` (into a real `~/.claude/skills/<name>/` folder) are symlinked,
   `hooks/dir-guard.py` and `hooks/risk-guard.py` are *copied* (so editing them here doesn't change the live
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
@@ -70,10 +73,14 @@ There is no lint or test target. `scripts/test.sh` is a scratch stub, not a test
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
   dir); its Bash checks are heuristic. Writes under the brain vault (`~/projects/brain`, or
-  `$CLAUDE_BRAIN_DIR`) are never allowed silently: from any session, they return a permission "ask". It also
+  `$CLAUDE_BRAIN_DIR`) are never allowed silently: from any session, they return a permission "ask". So do writes
+  to live Claude config: the targets of the symlinked global files above, and any project's
+  `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. It also
   denies `claude-approve add|exclude|remove` in any Bash command (Claude may run `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
   destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
-  the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. Test a
+  the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. It parses the command
+  shell-style and ignores quoted text (commit messages, grep patterns, here-docs fed to cat), but checks text that
+  runs (`sh -c`, `eval`, `$(...)`, here-docs fed to a shell). Test a
   command with `--test '<cmd>'`. Keep both hooks dependency-free Python 3.
 
 - **`scripts/dotfiles-guide`** is the interactive post-install walkthrough (offered at the end of

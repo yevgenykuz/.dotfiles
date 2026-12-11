@@ -205,13 +205,15 @@ Claude Code
 
 Files
 -----
-* ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, Slack alerts, folders, installs);
+* ``~/.claude/CLAUDE.md`` - **symlink**: global instructions (commit rules, folders, installs);
   imports ``~/.claude/machine.md`` and the brain's ``~/projects/brain/INDEX.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
 * ``~/.claude/hooks/dir-guard.py`` and ``risk-guard.py`` - **copied**: the folder guard and the risky-command guard
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
-* ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack
+* ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack (run by ``Notification`` hooks)
+* ``~/.claude/skills/<name>/SKILL.md`` - **symlink** (in a real folder): skills from ``claude/skills/``, loaded
+  only when needed - ``public-push-review`` (the review before pushing to a public repo)
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
   windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking), then how
   full the context window is. Plans without quota data (Team/Enterprise seats, API keys) show the session's
@@ -231,7 +233,8 @@ Baseline settings
 * Transcripts kept 180 days (``cleanupPeriodDays``), so long projects can still be resumed.
 * No Claude attribution in commits/PRs; default model ``opus``.
 * Asks before ``git push``, ``rm -rf``, ``kubectl delete``, ``helm uninstall``, ``terraform apply/destroy``.
-* Never reads ``~/.ssh``, ``~/.gnupg``, AWS credentials, the Slack webhook, ``~/.gitconfig.local``, ``.env`` files.
+* Never reads ``~/.ssh``, ``~/.gnupg``, AWS credentials, the Slack webhook, ``~/.gitconfig.local``, ``.env`` / ``.env.*`` files
+  (``.env.local``, but also ``.env.example``).
 * Asks first (you can approve one use) before reading other credential files - ``~/.config/gh``, ``~/.kube``,
   ``~/.docker/config.json``, ``~/.npmrc``, ``~/.netrc``, ``~/.aws/config`` - or running commands that print secrets:
   ``gh auth token``, ``security find-*-password`` / ``dump-keychain``, ``kubectl config view --raw``,
@@ -248,11 +251,15 @@ Baseline settings
     ssh, nc); and printing secrets (``env``, history, tokens, ``.env`` and key files)
   - **refuses** catastrophic commands: disk erase/format/partition, ``dd`` to a device, ``rm -rf`` of ``/`` or
     ``~``, force-push to ``main``/``master`` (run those yourself if you really need one)
+  - checks only the command itself: quoted text (a commit message, a grep pattern, a here-doc fed to ``cat``)
+    is ignored, while text that runs (``bash -c "..."``, ``eval``, ``$(...)``, a here-doc fed to a shell) is checked.
+    A command it can't parse is checked as raw text.
   - not caught: builds that fetch dependencies on the way (go build/test, mvn, gradle) - the instruction covers
-    them. A command that only mentions a risky one (a commit message, a grep) may ask, but is never refused.
+    them.
     Check a command with ``python3 ~/.dotfiles/claude/hooks/risk-guard.py --test '<command>'``
 * The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
-* Slack alert when a session waits for a permission or an answer (``Notification`` hooks).
+* Slack alert when a session waits for a permission or an answer, or sits idle waiting for your next prompt
+  (a job finished, a question for you) - ``Notification`` hooks, including ``idle_prompt``.
 * Status line with subscription quota (5-hour and weekly windows) and context usage; no feedback surveys or
   feedback drafts; no background memory consolidation (``autoDreamEnabled: false``), so an idle session uses no
   quota for it.
@@ -266,7 +273,7 @@ Slack alerts
 
 .. code-block:: bash
 
-    ~/.config/claude-alerts/notify.sh "test message"   # what Claude runs; the URL is never printed
+    ~/.config/claude-alerts/notify.sh "test message"   # test by hand; the URL is never printed or put in ps
 
 Approved folders
 ----------------
@@ -284,6 +291,9 @@ Approved folders
   checked by best effort. A change another project needs is made from a session in that project
 * writes to the brain (``~/projects/brain``) are the exception: allowed from any session, but every one
   **asks you**, even in a session opened in the brain itself
+* writes to live Claude config also **ask you**: ``~/.claude/CLAUDE.md``, ``statusline.sh``, ``notify.sh`` and
+  skills (their targets in ``~/.dotfiles/claude``), and any project's ``.claude/settings*.json``,
+  ``.claude/hooks/`` and ``.mcp.json``
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
 * Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
   (deny rules + the guard). It may run the read-only ``check`` / ``list``, and is told to before asking you to

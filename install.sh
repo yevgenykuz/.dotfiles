@@ -109,11 +109,19 @@ function install_claude_code() {
 # Never touches the per-machine secrets/state: slack_webhook, approved-dirs, settings.machine.json.
 function install_claude_config() {
   echo "-----> Configure Claude Code (instructions, settings baseline, Slack alerts, folder guard)"
-  local src="$HOME/.dotfiles/claude" dest="$HOME/.claude" f target
+  local src="$HOME/.dotfiles/claude" dest="$HOME/.claude" f target skill
+  local links=("CLAUDE.md:$dest/CLAUDE.md" "alerts/notify.sh:$HOME/.config/claude-alerts/notify.sh"
+    "statusline.sh:$dest/statusline.sh")
   mkdir -p "$dest/hooks" "$HOME/.config/claude-alerts"
   chmod 700 "$HOME/.config/claude-alerts"
-  for f in "CLAUDE.md:$dest/CLAUDE.md" "alerts/notify.sh:$HOME/.config/claude-alerts/notify.sh" \
-      "statusline.sh:$dest/statusline.sh"; do
+  # Skills: a real folder per skill in ~/.claude/skills, with its SKILL.md symlinked from the repo
+  for skill in "$src"/skills/*/; do
+    [ -f "$skill/SKILL.md" ] || continue
+    skill="$(basename "$skill")"
+    mkdir -p "$dest/skills/$skill"
+    links+=("skills/$skill/SKILL.md:$dest/skills/$skill/SKILL.md")
+  done
+  for f in "${links[@]}"; do
     target="${f#*:}"
     if [ -e "$target" ] && [ ! -L "$target" ]; then
       mv -f "$target" "$target.bak-$(date +%Y%m%d-%H%M%S)"

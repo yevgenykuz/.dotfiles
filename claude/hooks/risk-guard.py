@@ -20,12 +20,18 @@ Categories (each command can match several; any "deny" wins):
   exfil        ask   data leaving the machine: curl/wget sending data, scp/sftp/rsync to a host, ssh, nc/socat,
                      python -m http.server
   secrets      ask   printing environment/history, tokens (gh/gcloud/az/aws/op/vault/keychain/kube secrets),
-                     touching secret files (.env, .npmrc, .netrc, keys, credentials.json)
+                     touching secret files (.env, .npmrc, .netrc, keys, credentials.json, *_webhook)
 
-Matching is a best-effort pattern check anywhere in the command (also after sudo or cd x &&, inside sh -c or
-$(...), with a path in front), so a false match only costs a prompt. "deny" patterns only match at a command
-position, so text that merely mentions them (a commit message, a grep) isn't refused. Fails safe: an internal
-error asks.
+Only the command itself is checked, not text it carries: the command is parsed like a shell would (quotes,
+escapes, $(...), backticks, here-docs), and a quoted argument with spaces or shell operators in it (a commit
+message, a grep pattern, a here-doc body fed to cat) counts as data. Text that is run as a command is checked as
+one: sh/bash/zsh -c '...', eval, watch, tmux (send-keys, new-window, ...), screen, script -c, flock -c,
+parallel, ssh, a here-doc or here-string fed to a shell, $(...), `...`, <(...); code given to
+python/node/perl/ruby (-c/-e or a here-doc) is checked as raw text. A quoted path with spaces ("~/my dir/.env")
+is still checked as a path. Within that, matching is a best-effort pattern check (also after sudo, cd x &&, or a
+path in front), so a false match only costs a prompt. "deny" patterns only match at a command position. Fails
+safe: a command that can't be parsed (e.g. an unclosed quote) is checked as raw text, and an internal error asks.
+Tests: python3 ~/.dotfiles/claude/tests/test_claude_config.py
 
 Usage:
   risk-guard.py             hook mode: reads the PreToolUse JSON on stdin, prints a decision or nothing
@@ -218,14 +224,277 @@ add("ask", S, "prints a token", B + r"(?:gcloud\s+auth\s+(?:application-default\
     r"|kubectl\s+config\s+view\b" + SEG + r"--raw|docker\s+login|npm\s+token)")
 add("ask", S, "secret file", r"(?:^|(?<=[\s/'\"=<]))(?:\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w-]+)?"
     r"|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.aws/credentials|credentials\.json|id_(?:rsa|ed25519|ecdsa|dsa)\w*"
+    r"|[\w-]*_webhook"
     r"|[\w-]+\.(?:pem|p12|pfx|key|keystore|jks))(?=[\s'\";|&)]|$)")
+
+
+# ------------------------------------------------------------------------------------- command parsing
+SHELL_RX = re.compile(r"(?:.*/)?(?:sh|bash|zsh|dash|ksh|mksh|yash|fish|csh|tcsh|su|runuser)")
+CODE_RX = re.compile(r"(?:.*/)?(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|perl|ruby|php|lua|osascript|Rscript)")
+SHELL_OPT = re.compile(r"-[a-zA-Z]*c|--command")                        # bash -c / -lc / -ec, su -c, fish --command
+CODE_OPT = re.compile(r"-[a-zA-Z]*[ceEr]|-p|--eval|--print|--command")  # python -c, node -e/-p, perl -e, php -r
+# Run a quoted argument as a shell command: eval, watch, tmux send-keys/new-window/split-window/run-shell,
+# screen -X stuff, script -c, flock -c, parallel, ssh (on the remote host). A false match only costs a prompt.
+RUNS_ARGS = {"eval", "watch", "tmux", "screen", "script", "flock", "parallel", "ssh"}
+# Words that may come before such a runner: sudo/env/nohup-style prefixes, VAR=value, options and numbers
+RUNNER_PREFIX = re.compile(r"(?:.*/)?(?:sudo|env|nohup|time|nice|exec|command|builtin|caffeinate|timeout)"
+                           r"|\w+=.*|-\S*|\d+[smhd]?")
+TEXTY = re.compile(r"[\s;&|()<>`]")                     # a quoted part holding one of these is text, not a word
+PATHLIKE = re.compile(r"(?:/|~/|\./|\.\./|\$HOME\b|\$\{HOME\})[^\n]*")
+OPERATOR = re.compile(r";;|;|&&|\|\||\|&|\||&>>|&>|&|>>|>&|>\||>|<&|<>|<")
+TEXT = "_TEXT_"                                         # stands in for a quoted text argument in a view
+
+
+class ParseError(Exception):
+    pass
+
+
+class Parser:
+    """Turns a command line into views: strings to match RULES against. The first is the command with each quoted
+    text argument replaced by TEXT; the others are the command strings it runs (sh -c, $(...), here-docs, ...)."""
+
+    def __init__(self, s, depth=0):
+        if depth > 10:
+            raise ParseError("nested too deep")
+        self.s, self.i, self.depth, self.views = s, 0, depth, []
+
+    def run(self):
+        return [self.parse_list(None)] + self.views
+
+    def sub(self, text):
+        """A string that runs as a shell command."""
+        try:
+            self.views.extend(Parser(text, self.depth + 1).run())
+        except ParseError:
+            self.views.append(text)
+
+    def parse_list(self, until):
+        """Parse commands up to the end, or (until=")") the ")" that closes a $( or <(. Returns the view."""
+        s, out, words, kinds, pending, paren = self.s, [], [], [], [], 0
+
+        def flush():
+            if words:
+                view, kind = self.finish(words)
+                out.append(view)
+                kinds.append(kind)
+                words.clear()
+
+        while True:
+            if self.i >= len(s):
+                if until:
+                    raise ParseError("unclosed $(")
+                flush()
+                return " ".join(out)
+            c = s[self.i]
+            if c in " \t":
+                self.i += 1
+            elif s.startswith("\\\n", self.i):
+                self.i += 2
+            elif c == "#":  # a comment (we are between words here)
+                j = s.find("\n", self.i)
+                self.i = len(s) if j < 0 else j
+            elif c == "\n":
+                self.i += 1
+                flush()
+                for delim, strip, quoted, first in pending:
+                    self.heredoc(delim, strip, quoted, kinds[first:])
+                pending.clear()
+                out.append(";")
+            elif c == ")":
+                self.i += 1
+                flush()
+                if until and paren == 0:
+                    return " ".join(out)
+                paren -= 1
+                out.append(")")
+            elif c == "(":
+                self.i += 1
+                flush()
+                paren += 1
+                out.append("(")
+            elif c in "<>" and s.startswith("(", self.i + 1):  # process substitution
+                self.i += 2
+                self.views.append(self.parse_list(")"))
+                words.append(("$SUB", False, None))
+            elif s.startswith("<<<", self.i):
+                self.i += 3
+                self.skip_blanks()
+                value, texty = self.read_word()
+                words.append(("<<<", False, None))
+                words.append((value, texty, "herestring"))
+            elif s.startswith("<<", self.i):
+                strip = s.startswith("<<-", self.i)
+                self.i += 3 if strip else 2
+                self.skip_blanks()
+                start = self.i
+                delim, _ = self.read_word()
+                pending.append((delim, strip, any(q in s[start:self.i] for q in "'\"\\"), len(kinds)))
+                words.append(("<<", False, None))
+            elif c in ";&|<>":
+                op = OPERATOR.match(s, self.i).group()
+                self.i += len(op)
+                if op in (";", ";;", "&&", "||", "|", "|&", "&"):
+                    flush()
+                    out.append(op)
+                else:  # a redirect stays part of its command
+                    words.append((op, False, None))
+            else:
+                value, texty = self.read_word()
+                words.append((value, texty, None))
+
+    def skip_blanks(self):
+        while self.i < len(self.s) and self.s[self.i] in " \t":
+            self.i += 1
+
+    def read_word(self):
+        """-> (value with quotes removed, whether a quoted part held spaces or shell operators)."""
+        s, val, texty = self.s, [], False
+        while self.i < len(s):
+            c = s[self.i]
+            if c in " \t\n;&|()<>":
+                break
+            if c == "\\":
+                nxt = s[self.i + 1:self.i + 2]
+                self.i += 2
+                if nxt != "\n":
+                    val.append(nxt)
+                    texty |= bool(nxt and TEXTY.match(nxt))
+            elif c == "'" or s.startswith("$'", self.i):
+                start = j = self.i + (1 if c == "'" else 2)
+                while j < len(s) and s[j] != "'":
+                    j += 2 if c == "$" and s[j] == "\\" else 1
+                if j >= len(s):
+                    raise ParseError("unclosed '")
+                val.append(s[start:j])
+                texty |= bool(TEXTY.search(s[start:j]))
+                self.i = j + 1
+            elif c == '"' or s.startswith('$"', self.i):
+                self.i += 1 if c == '"' else 2
+                part, t = self.read_dq('"')
+                val.append(part)
+                texty |= t
+            elif c in "$`":
+                val.append(self.read_dollar())
+            else:
+                val.append(c)
+                self.i += 1
+        return "".join(val), texty
+
+    def read_dq(self, term):
+        """Read double-quoted text (term='"') or a here-doc body (term=None); runs $(...) and `...` as commands."""
+        s, val, texty = self.s, [], False
+        while True:
+            if self.i >= len(s):
+                if term:
+                    raise ParseError('unclosed "')
+                break
+            c = s[self.i]
+            if c == term:
+                self.i += 1
+                break
+            if c == "\\":
+                nxt = s[self.i + 1:self.i + 2]
+                self.i += 2
+                if nxt != "\n":
+                    val.append(nxt if nxt in '"\\$`' else "\\" + nxt)
+                    texty |= bool(nxt and TEXTY.match(nxt))
+            elif c in "$`":
+                val.append(self.read_dollar())
+            else:
+                val.append(c)
+                texty |= bool(TEXTY.match(c))
+                self.i += 1
+        return "".join(val), texty
+
+    def read_dollar(self):
+        s, i = self.s, self.i
+        if s[i] == "`":
+            j = i + 1
+            while j < len(s) and s[j] != "`":
+                j += 2 if s[j] == "\\" else 1
+            if j >= len(s):
+                raise ParseError("unclosed `")
+            self.sub(s[i + 1:j].replace("\\`", "`"))
+            self.i = j + 1
+            return "$SUB"
+        if s.startswith("$((", i):
+            j = s.find("))", i)
+            if j < 0:
+                raise ParseError("unclosed $((")
+            self.i = j + 2
+            return "$ARITH"
+        if s.startswith("$(", i):
+            self.i += 2
+            self.views.append(self.parse_list(")"))
+            return "$SUB"
+        if s.startswith("${", i):
+            j = s.find("}", i)
+            if j < 0:
+                raise ParseError("unclosed ${")
+            self.i = j + 1
+            return re.sub(r"\s", "_", s[i:j + 1])
+        self.i += 1
+        return "$"
+
+    def heredoc(self, delim, strip, quoted, kinds):
+        """Consume a here-doc body: commands if a shell on its line reads it, raw code for an interpreter, else data."""
+        s, lines = self.s, []
+        while self.i < len(s):
+            j = s.find("\n", self.i)
+            line = s[self.i:len(s) if j < 0 else j]
+            self.i = len(s) if j < 0 else j + 1
+            if (line.lstrip("\t") if strip else line) == delim:
+                break
+            lines.append(line)
+        body = "\n".join(lines)
+        if "shell" in kinds:
+            self.sub(body)
+        elif "code" in kinds:
+            self.views.append(body)
+        elif not quoted:  # an unquoted here-doc still runs its $(...) and `...`
+            p = Parser(body, self.depth + 1)
+            p.read_dq(None)
+            self.views.extend(p.views)
+
+    def finish(self, words):
+        """-> (view of one simple command, "shell" / "code" / None: whether it runs a shell or an interpreter)."""
+        kind, shell, code, runs_args, parts = None, False, False, False, []
+        for k, (value, texty, tag) in enumerate(words):
+            prev = words[k - 1][0] if k else ""
+            if (shell and SHELL_OPT.fullmatch(prev)) or (shell and tag == "herestring"):
+                self.sub(value)
+            elif runs_args and texty:  # typed keys end lines with a literal \n, \r or ^M: treat them as newlines
+                self.sub(re.sub(r"\\[nr]|\^M", "\n", value))
+            elif (code and CODE_OPT.fullmatch(prev)) or (code and tag == "herestring"):
+                self.views.append(value)
+            if SHELL_RX.fullmatch(value):
+                shell, kind = True, kind or "shell"
+            elif CODE_RX.fullmatch(value):
+                code, kind = True, kind or "code"
+            runs_args |= (re.sub(r".*/", "", value) in RUNS_ARGS
+                          and all(RUNNER_PREFIX.fullmatch(p) for p in parts))
+            if not texty:
+                parts.append(value)
+            elif PATHLIKE.fullmatch(value):
+                parts.append(re.sub(r"\s", "_", value))  # a quoted path with spaces is still a path
+            else:
+                parts.append(TEXT)
+        return " ".join(parts), kind
+
+
+def views(cmd):
+    try:
+        return Parser(cmd).run()
+    except Exception:  # can't parse it (unclosed quote, ...): check the raw text, as a fail-safe
+        return [cmd]
 
 
 def check(cmd):
     """-> (decision or None, [(category, label)])"""
     hits, decision = [], None
+    texts = views(cmd)
     for dec, cat, label, rx in RULES:
-        if rx.search(cmd) and (cat, label) not in hits:
+        if any(rx.search(t) for t in texts) and (cat, label) not in hits:
             hits.append((cat, label))
             if dec == "deny" or decision is None:
                 decision = dec if decision != "deny" else "deny"

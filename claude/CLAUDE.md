@@ -28,26 +28,10 @@
   capitalized, no period; a blank line; then a body that lists the changes as `- ` bullets, each saying
   what changed and why, wrapped at 72 characters. No `feat:`/`fix:` or `area:` prefixes.
 
-## Before pushing to a public repository
-Before any push or PR to a public repository (check with `gh repo view --json visibility`; if unsure, treat it
-as public), whether I push or you do, review everything the push would publish, then report before it goes out:
-- Review the outgoing commits one by one (`git log -p @{u}..` or against the target branch): diffs, commit
-  messages and new files. The history gets published too, not just the final files.
-- Look for anything that identifies or helps reach my machines, networks or accounts (work or personal):
-  machine names and hostnames, usernames and home paths, internal IPs, domains and hosts, employer, customer or
-  work-account names, OS, hardware and version details of a specific machine, key IDs and fingerprints, public
-  keys, tokens, webhooks, passwords, and paths to where secrets are kept. Check your own files and notes too.
-- Check author and committer emails across the whole history, not just the diffs:
-  `git log --format='%an <%ae> | %cn <%ce>' | sort | uniq -c`, and list them in your report. GitHub's own
-  `noreply@github.com` as committer (commits made on github.com, such as web merges) is expected.
 - Never claim anything about my identities (emails, names, accounts) without checking it with a command first.
   The account email Claude Code shows you is not necessarily my commit address. If you haven't checked, say so.
-- Already public on purpose: my name, personal email, GitHub username and personal GPG key fingerprint.
-- Fix findings in the unpushed commits (edit, then amend or rebase), not with a follow-up commit, which would
-  leave them in the history. Commit only with my OK, as always.
-- Anything sensitive already in the public history: tell me once; rewrite published history only if I ask.
-- A `pre-commit` + `pre-push` hook (`public-repo-check`) also scans for common patterns. It doesn't replace
-  your review: it can't judge context (employer names, work hosts), so review anyway.
+- Before any push or PR to a public repository (or one whose visibility you don't know), whether I push or
+  you do: use the `public-push-review` skill, and report to me before it goes out.
 
 ## Your own notes
 - Your plans, design notes and test logs always go in the project's folder under `~/.claude/projects`
@@ -73,37 +57,15 @@ as public), whether I push or you do, review everything the push would publish, 
   deleting it.
 - It is a private GitHub repo. Commit and push only with my OK, and only to that private repo.
 
-## Notifying me (Slack)
-I often step away from long-running work. To reach me on my phone, post to my private Slack channel:
-
-```bash
-~/.config/claude-alerts/notify.sh "<one line: what happened / what you need from me>"
-```
-
-- Always send one when a background job that ran more than a few minutes finishes or fails, or when you're
-  blocked on a decision from me, even if I seem to be at the terminal (you can't tell whether I am).
-  Not for routine progress.
-- One line, no secrets, no production data (findings, hostnames, customer names): just status and what I should do.
-- Never print or read out `~/.config/claude-alerts/slack_webhook` (it's a secret).
-- A `Notification` hook in `~/.claude/settings.json` already alerts me when a session waits for a permission or
-  input, so you don't need to send a message for that.
-
 ## Working folders
-- You may only work in folders I approved. A `PreToolUse` hook (`~/.claude/hooks/dir-guard.py`) blocks
-  everything else, including anything above my home directory except approved external drives.
-- If a call is blocked by dir-guard, tell me which folder you need and why, and let me decide
-  (`claude-approve add <dir>`). Never try to work around the guard, and never edit its list, the hook or
-  the Claude settings files.
-- Before asking me to approve a folder, run `claude-approve check <dir>` (or `claude-approve list`) and only
-  ask for folders that aren't covered yet. Those two are read-only and the only `claude-approve` commands you
-  may run; `add`, `exclude` and `remove` are mine (the guard blocks them for you).
+- You may only work in folders I approved; `dir-guard` (a hook) blocks the rest, and its message says what to
+  do. Never work around it, and never edit its list, the hook or the Claude settings files.
 - Change files only in the session's own project, the folder it started in. Other approved folders (other
   projects, `~/.dotfiles`, `~/.claude`) are read-only, even if an earlier session discussed changing them.
   The exceptions are this project's notes and memory under `~/.claude/projects/<project>/`, Claude's temp
   dir, and the brain (each write asked, see above). If a change is needed elsewhere, say what to change
   and where, and I'll make it from a session in that project. In a `~/.dotfiles` session, running
-  `install.sh` (which writes into `~/.claude`) is fine when I ask for it. dir-guard enforces this for file
-  tools and, by best effort, for shell commands.
+  `install.sh` (which writes into `~/.claude`) is fine when I ask for it.
 
 ## Ask before changing anything
 - Change files, commit, or run commands that change state only when I asked for that change in this
@@ -129,7 +91,8 @@ I often step away from long-running work. To reach me on my phone, post to my pr
   branch -D, force-push, ...), runs with elevated privileges (sudo) or changes system settings, changes
   infrastructure (kubectl/helm/terraform/cloud CLIs, docker rm), does something others can see (PRs, issues,
   releases, comments, repo settings), sends data off this machine (uploads, POSTs, scp/rsync/ssh), or prints
-  secrets (env, tokens, secret files): say what will be lost, changed or sent, and wait for my OK.
+  secrets (env, tokens, secret files): say what will be lost, changed or sent, and wait for my OK. Never print
+  or read out `~/.config/claude-alerts/slack_webhook` (the Slack alert webhook, a secret).
 - Never run catastrophic commands (disk erase/format, dd to a device, rm -rf of / or ~, force-push to main or
   master). If one is really needed, give me the command and I'll run it.
 - Don't get around a guard or a prompt: no splitting a command, wrapping it in a script, encoding it, or
