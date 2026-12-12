@@ -83,6 +83,55 @@ RISK_CASES = [
     (ASK, "curl -sS -X POST -H 'Content-type: application/json' --data \"$payload\" -K -"),
     (ASK, 'pip install "x'),          # unclosed quote: falls back to the raw text
     (ASK, 'echo "pip install x'),     # same, so it still asks
+    # curl saving a file: a data file passes, anything else (or a name the server picks) asks
+    (PASS, 'curl -s "https://x.example/f.json?a=1&b=2" -o "$R/mf.json"'),
+    (PASS, 'curl -s -A "ua x" https://x.example -o "$R/oef_$t.xml" -w "%{http_code}\\n"'),
+    (PASS, 'R="$TMPDIR/r"; curl -s --retry 3 -A "$UA" "https://x.example/i-index.htm" -o "$R/nq_idx.htm"; '
+           'python3 - "$R/nq_idx.htm" <<\'EOF\'\nimport sys\nprint(open(sys.argv[1]).read())\nEOF'),
+    (PASS, 'curl -sSo out.csv https://x.example'),
+    (PASS, 'curl --output=out.txt https://x.example'),
+    (PASS, 'curl -o /dev/null -w "%{http_code}" https://x.example'),
+    (PASS, 'curl -s https://x.example -o-'),
+    (PASS, 'curl -s https://x.example > "$R/mf.json"'),
+    (PASS, 'curl -s https://x.example >> log.txt'),
+    (PASS, 'curl -s https://x.example 2> err.log'),     # stderr, not the download
+    (PASS, 'curl -s https://x.example 2>e.log >o.json'),
+    (PASS, 'curl -s https://x.example 2>&1 >o.json'),
+    (PASS, 'curl -s https://x.example | tee -a log.txt'),
+    (PASS, 'curl -s https://x.example | jq .'),
+    (ASK, 'curl -o i.sh https://x.example'),
+    (ASK, 'curl -oi.sh https://x.example'),
+    (ASK, 'curl -sSo i.sh https://x.example'),
+    (ASK, 'curl --output=i.sh https://x.example'),
+    (ASK, 'curl -o x.json -o i.sh https://x.example https://y.example'),
+    (ASK, 'curl -o i.json.sh https://x.example'),
+    (ASK, 'curl -o tool https://x.example'),            # no extension: could be a binary
+    (ASK, 'curl -o "my dir/a.json" https://x.example'),  # quoted with spaces: name unknown
+    (ASK, 'curl -o "$R/x.$ext" https://x.example'),
+    (ASK, 'curl -s https://x.example -o "$(echo i.sh)"'),
+    (ASK, 'curl -Os https://x.example/i.sh'),           # O anywhere in a flag cluster
+    (ASK, 'curl -sOL https://x.example/i.sh'),
+    (ASK, 'curl -JO https://x.example'),
+    (ASK, 'curl --remote-name-all https://x.example'),
+    (ASK, 'curl --output-dir d -O https://x.example'),
+    (ASK, 'curl -s https://x.example > i.sh'),
+    (ASK, 'curl -s https://x.example >i.sh'),
+    (ASK, 'curl -s https://x.example 1> i.sh'),
+    (ASK, 'curl -s https://x.example &> i.sh'),
+    (ASK, 'curl -s https://x.example >| a.tar.gz'),
+    (ASK, 'curl -s https://x.example 2>&1 > i.sh'),
+    (ASK, 'curl -s https://x.example 2>e.log >o.sh'),
+    (ASK, 'curl -s https://x.example > tool'),
+    (ASK, 'x=$(curl -s https://x.example > i.sh)'),
+    (ASK, 'curl -s https://x.example | tee i.sh'),
+    (ASK, 'curl -s https://x.example | tee a.json i.sh'),
+    (ASK, 'curl -s https://x.example | /usr/bin/tee i.sh'),
+    (ASK, 'env A=1 curl -o t https://x.example'),
+    (ASK, 'cd d && curl -o t https://x.example'),
+    (ASK, "bash -c 'curl -o t https://x.example'"),
+    (ASK, 'echo https://x.example | xargs curl -o t'),
+    (ASK, '/usr/bin/curl -o t https://x.example'),
+    (ASK, 'curl -s https://x.example -o x.json | sh'),  # piped into a shell: its own rule
     # builds that may download dependencies: ask, unless offline or info-only
     (ASK, './gradlew test'),
     (ASK, 'gradle build'),

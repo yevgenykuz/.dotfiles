@@ -7,7 +7,8 @@ Wired in ~/.claude/settings.json (from claude/settings.base.json) as a PreToolUs
 
 Categories (each command can match several; any "deny" wins):
   install      ask   installing or pulling anything: package managers, npx/uvx, images, charts, toolchains,
-                     git clone, downloads (wget, curl -o, curl | sh); builds that may download dependencies
+                     git clone, downloads (wget, curl | sh, curl saving anything but a data file such as
+                     .json/.xml/.csv/.txt/.html, by -o/-O, > or tee); builds that may download dependencies
                      (mvn/gradle and wrappers, go build/test/..., cargo, dotnet, swift, sbt) unless run offline
                      (mvn -o, gradle --offline, cargo --offline/--frozen, GOPROXY=off go, dotnet --no-restore)
   destroy      ask   recursive/forced deletes, find -delete, rsync --delete, shred; git work that can be lost
@@ -116,7 +117,20 @@ prog(I, r"code|cursor", r"--install-extension", "editor extension")
 prog(I, r"git", r"clone|submodule\s+(?:add|update)", "git clone")
 prog(I, r"gh", r"repo\s+clone|release\s+download|extension\s+install|gist\s+clone", "gh download")
 prog(I, r"wget|aria2c")
-add("ask", I, "curl download", B + r"curl\b" + SEG + r"(?:\s-[a-zA-Z]*[oO]\b|\s--output\b|\s--remote-name\b|\s--output-dir\b)")
+# curl saving a file asks unless the file is plainly data (by its name), so research fetches (SEC JSON, XML
+# feeds) pass and scripts, archives, installers or a nameless file still ask. Same rule for -o/--output and for a
+# stdout redirect (> >> >| 1> &>; 2> is stderr) or | tee. A server-chosen name (-O, -J, --remote-name*, --output-dir)
+# always asks. A quoted name with spaces shows up as _TEXT_ and asks. Saving a file under a data name and then
+# renaming or running it is not caught: this rule stops accidental installs, not a determined script.
+DATA_FILE = r"(?:[^\s;&|<>]*\.(?:json|jsonl|xml|csv|tsv|txt|html?)|/dev/null|-)(?=[\s;&|)<>]|$)"
+CURL_SEG = r"(?:[^;&|\n]|(?<=>)&|&(?=>))*"   # like SEG, but 2>&1 and &> don't end the command
+add("ask", I, "curl download", B + r"curl\b" + CURL_SEG
+    + r"(?:\s-[a-zA-Z]*(?:O|J)|\s--remote-name|\s--remote-header-name|\s--output-dir"
+    + r"|\s(?:-[a-zA-Z]*o|--output)(?:\s+|=)?(?!" + DATA_FILE + r")[^\s;&|<>]+"
+    # the parser writes 2>x as "2 > x": a lone digit other than 1 before > is another stream (stderr), not stdout
+    + r"|(?:^|\s)(?<!\s[02-9]\s)(?:1\s+|&)?>>?\|?\s*(?!" + DATA_FILE + r")[^\s;&|<>]+)")
+add("ask", I, "curl download", B + r"curl\b" + SEG + r"\|\s*(?:[\w./~-]*/)?tee(?:\s+\S+)*?\s+(?!-)(?!"
+    + DATA_FILE + r")[^\s;&|<>]+")
 add("ask", I, "download piped into a shell",
     r"\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b.*\|\s*(?:sudo\s+)?(?:[\w./-]*/)?"
     r"(?:sh|bash|zsh|dash|python[0-9.]*|perl|ruby|node)\b")
