@@ -102,7 +102,8 @@
 
 ## Sandbox
 - Bash is sandboxed. `git commit/push/tag/verify-commit`, `gh` and `docker` skip it only as a whole command:
-  no `cd`, `git -C` or `&&`. Builds run offline; ask me to run downloads with `!`. If the sandbox blocks
+  no `cd`, `git -C`, `&&`, pipes or here-docs. Pass a commit message with `-m` or `-F <file>`, never on stdin.
+  Builds run offline; ask me to run downloads with `!`. If the sandbox blocks
   something, tell me what and why; don't work around it.
 
 @~/.claude/machine.md
