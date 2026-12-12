@@ -7,7 +7,9 @@ Wired in ~/.claude/settings.json (from claude/settings.base.json) as a PreToolUs
 
 Categories (each command can match several; any "deny" wins):
   install      ask   installing or pulling anything: package managers, npx/uvx, images, charts, toolchains,
-                     git clone, downloads (wget, curl -o, curl | sh)
+                     git clone, downloads (wget, curl -o, curl | sh); builds that may download dependencies
+                     (mvn/gradle and wrappers, go build/test/..., cargo, dotnet, swift, sbt) unless run offline
+                     (mvn -o, gradle --offline, cargo --offline/--frozen, GOPROXY=off go, dotnet --no-restore)
   destroy      ask   recursive/forced deletes, find -delete, rsync --delete, shred; git work that can be lost
                      (reset --hard, clean -f, checkout/restore of files, branch -D, stash drop, rebase,
                      filter-branch, reflog expire, gc --prune, push --delete); chmod/chown -R
@@ -119,6 +121,63 @@ add("ask", I, "download piped into a shell",
     r"\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b.*\|\s*(?:sudo\s+)?(?:[\w./-]*/)?"
     r"(?:sh|bash|zsh|dash|python[0-9.]*|perl|ruby|node)\b")
 add("ask", I, "download run by a shell", r"(?:sh|bash|zsh)\s+(?:-\w+\s+)*<\(\s*(?:curl|wget)\b")
+
+# Builds that may download dependencies (or the build tool itself, via mvnw/gradlew). An offline run passes: it
+# can only use what is cached already. Info-only calls (--version, --help, gradle --stop/--status) pass too.
+# Matched only where the program runs (start of a command, after sudo/env/time/xargs/VAR=value, find -exec), so
+# `which mvn` or `ls gradle` pass. Not seen: builds started by make, scripts or npm scripts.
+BUILD = "build that may download dependencies"
+END = r"(?=\s|$|[;&|)`'\"])"                              # end of a program name
+BOPT = r"(?:\s+(?:-{1,2}[\w.=:/-]+|\+\S+))*"              # flags before the subcommand: cargo +nightly -q build
+SEGSTART = r"(?:^|(?<=[;&|(`\n])|(?<=-exec\s)|(?<=-execdir\s)|(?<=-ok\s))"  # start of a simple command
+# A word in front that runs the rest: sudo/env/nohup/time/xargs/timeout 5m/arch -arm64/xcrun ..., or VAR=value
+RUNNER = (r"(?:sudo|doas|env|exec|nohup|time|nice|ionice|caffeinate|xargs|timeout|stdbuf|parallel|watch|arch"
+          r"|xcrun|chronic)(?:\s+-\S+)*(?:\s+\d+(?:\.\d+)?[smhd]?)?\s+")
+PFX = r"(?:" + RUNNER + r"|\w+=\S*\s+)*"
+CMDPOS = SEGSTART + r"\s*" + PFX + r"(?:[\w./~-]*/)?"
+ARGS = r"(?:(?!\s--(?:\s|$))[^;&|\n])*"                   # the tool's own arguments: up to `--` (program args)
+
+
+def offline(flags):
+    """Lookahead: the tool's own arguments (before any `--`) do not include one of these offline flags."""
+    return r"(?!" + ARGS + r"\s(?:" + flags + r")(?=[\s;&|)]|$))"
+
+
+def info_only(flags):
+    """Lookahead: the command is not just info flags (and nothing else)."""
+    return r"(?!(?:\s+(?:" + flags + r"))+\s*(?:$|[;&|)]))"
+
+
+# Maven (mvn, mvnw, mvnd) and Gradle (gradle, gradlew): any goal or task. Offline: mvn -o/--offline,
+# gradle --offline.
+add("ask", I, BUILD + " (maven)", CMDPOS + r"mvn[wd]?" + END + offline(r"-o|--offline")
+    + info_only(r"-v|--version|-V|--show-version|-h|--help|-\?"))
+add("ask", I, BUILD + " (gradle)", CMDPOS + r"gradlew?" + END + offline(r"--offline")
+    + info_only(r"-v|--version|-h|--help|-\?|--stop|--status"))
+# sbt: any command; no offline flag is relied on.
+add("ask", I, BUILD + " (sbt)", CMDPOS + r"sbt" + END + info_only(r"-v|--version|-version|-h|--help|-help"))
+# Go: module-aware commands fetch missing modules (and the toolchain go.mod asks for). Only GOPROXY=off, set in
+# front of this go command (and not set again after it), keeps it offline. go install/get/mod download are in
+# the "go" rule above.
+PFX_NO_GOPROXY = r"(?:" + RUNNER + r"|(?!GOPROXY=)\w+=\S*\s+)*"
+add("ask", I, BUILD + " (go)", SEGSTART + r"(?!\s*" + PFX + r"GOPROXY=off\s+" + PFX_NO_GOPROXY
+    + r"(?:[\w./~-]*/)?go\s)\s*" + PFX + r"(?:[\w./~-]*/)?go" + BOPT
+    + r"\s+(?:build|test|run|vet|generate|tool|list(?=" + SEG + r"\s-m(?=\s|$))"
+    r"|mod\s+(?:tidy|vendor|graph|why|verify)|work\s+vendor)(?![\w-])")
+# Cargo: offline with --offline or --frozen (= --locked --offline).
+add("ask", I, BUILD + " (cargo)", CMDPOS + r"cargo" + END + offline(r"--offline|--frozen") + BOPT
+    + r"\s+(?:build|b|test|t|run|r|check|c|clippy|doc|d|bench|update|tree|vendor|generate-lockfile|metadata"
+    r"|fetch)(?![\w-])")
+# dotnet: restore always fetches; build/test/run/publish/pack restore first unless --no-restore.
+add("ask", I, BUILD + " (dotnet)", CMDPOS + r"dotnet" + BOPT + r"\s+(?:restore|add\s+(?:\S+\s+)?package"
+    r"|tool\s+(?:install|update|restore)|workload\s+(?:install|update|restore))(?![\w-])")
+add("ask", I, BUILD + " (dotnet)", CMDPOS + r"dotnet" + END + offline(r"--no-restore") + BOPT
+    + r"\s+(?:build|test|run|publish|pack)(?![\w-])")
+# SwiftPM: no offline flag (--disable-automatic-resolution and --skip-update only limit resolution), so always ask.
+add("ask", I, BUILD + " (swift)", CMDPOS + r"swift" + BOPT
+    + r"\s+(?:build|test|run|package\s+(?:resolve|update|fetch))(?![\w-])")
+BUILD_HINT = (" If the dependencies are probably cached already, an offline run needs no approval: mvn -o, "
+              "gradle --offline, cargo --offline, GOPROXY=off go ..., dotnet ... --no-restore.")
 
 # --------------------------------------------------------------------------------------------- destroy
 D = "destroy"
@@ -530,7 +589,8 @@ def hook():
             emit("deny", "risk-guard refused a catastrophic command (" + describe(hits) + "). Claude may not run "
                  "this; if it is really needed, the user runs it themselves.")
         if decision == "ask":
-            emit("ask", "risk-guard: " + describe(hits) + ". Approve only if you expect this.")
+            hint = BUILD_HINT if any(label.startswith(BUILD) for _, label in hits) else ""
+            emit("ask", "risk-guard: " + describe(hits) + ". Approve only if you expect this." + hint)
     except SystemExit:
         raise
     except Exception as e:  # fail safe: ask rather than let it through unseen

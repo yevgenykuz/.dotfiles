@@ -83,6 +83,79 @@ RISK_CASES = [
     (ASK, "curl -sS -X POST -H 'Content-type: application/json' --data \"$payload\" -K -"),
     (ASK, 'pip install "x'),          # unclosed quote: falls back to the raw text
     (ASK, 'echo "pip install x'),     # same, so it still asks
+    # builds that may download dependencies: ask, unless offline or info-only
+    (ASK, './gradlew test'),
+    (ASK, 'gradle build'),
+    (ASK, 'gradle'),
+    (ASK, 'mvn -q test'),
+    (ASK, './mvnw clean install'),
+    (ASK, 'mvnd verify'),
+    (ASK, 'go test ./...'),
+    (ASK, 'go build'),
+    (ASK, 'go list -m all'),
+    (ASK, 'go mod tidy'),
+    (ASK, 'go tool stringer'),
+    (ASK, 'cargo build'),
+    (ASK, 'cargo +nightly test'),
+    (ASK, 'dotnet build'),
+    (ASK, 'dotnet restore'),
+    (ASK, 'dotnet add package Foo'),
+    (ASK, 'swift build'),
+    (ASK, 'swift package resolve'),
+    (ASK, 'sbt compile'),
+    (ASK, 'sudo ./gradlew build'),
+    (ASK, 'env X=1 mvn test'),
+    (ASK, "bash -c './gradlew build'"),
+    (ASK, 'cd app && ./gradlew test'),
+    (ASK, '(cd app && mvn test)'),
+    (ASK, '/usr/local/bin/mvn test'),
+    (ASK, 'time go test ./...'),
+    (ASK, 'nohup ./gradlew build &'),
+    (ASK, 'xargs -n1 mvn'),
+    (ASK, 'timeout 5m go test ./...'),
+    (ASK, 'nice -n 10 cargo build'),
+    (ASK, 'arch -arm64 ./gradlew build'),
+    (ASK, 'xcrun swift build'),
+    (ASK, 'watch -n 5 go test ./...'),
+    (ASK, 'parallel -j 4 mvn test ::: a'),
+    (ASK, 'find . -name pom.xml -execdir mvn test \\;'),
+    (ASK, 'echo $(go build)'),
+    (ASK, "tmux send-keys -t 1 './gradlew build' Enter"),
+    (ASK, "script -q -c 'mvn test' /dev/null"),
+    (ASK, "eval 'go test ./...'"),
+    (ASK, '"./gradlew" build'),
+    (ASK, '\\mvn test'),
+    (ASK, 'GOPROXY=off true; go build'),          # GOPROXY=off only counts on the go command itself
+    (ASK, 'go test ./... -args GOPROXY=off x'),   # ... in front of it
+    (ASK, 'GOPROXY=off GOPROXY=direct go build'),  # ... and not overridden after it
+    (ASK, 'cargo run -- --offline'),              # flags after -- go to the program, not to cargo
+    (ASK, 'dotnet run -- --no-restore'),
+    (ASK, 'mvn exec:java -Dexec.args=-o'),
+    (PASS, './gradlew --offline test'),
+    (PASS, 'gradle --version'),
+    (PASS, './gradlew --stop'),
+    (PASS, 'mvn -o test'),
+    (PASS, 'mvn --offline verify'),
+    (PASS, 'mvn -v'),
+    (PASS, 'GOPROXY=off go test ./...'),
+    (PASS, 'env GOPROXY=off go build ./...'),
+    (PASS, 'go version'),
+    (PASS, 'go fmt ./...'),
+    (PASS, 'go list ./...'),
+    (PASS, 'cargo build --offline'),
+    (PASS, 'cargo test --frozen'),
+    (PASS, 'cargo fmt'),
+    (PASS, 'dotnet build --no-restore'),
+    (PASS, 'dotnet --version'),
+    (PASS, 'swift --version'),
+    (PASS, 'sbt --version'),
+    (PASS, 'git commit -m "Fix gradle build and go test"'),
+    (PASS, 'which mvn gradle go'),
+    (PASS, 'command -v mvn'),
+    (PASS, 'ls gradle'),
+    (PASS, 'cat gradle/wrapper/gradle-wrapper.properties'),
+    (PASS, 'grep -r "mvn test" .'),
+    (PASS, 'echo $(go env GOPATH)'),
     # catastrophic: still refused
     (DENY, 'rm -rf "$HOME"'),
     (DENY, 'rm -rf ~'),
@@ -108,6 +181,9 @@ class RiskGuard(unittest.TestCase):
                                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}))
             return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else None
         self.assertIsNone(run('git commit -m "Add pip install step"'))
+        r = subprocess.run([sys.executable, RISK_GUARD], capture_output=True, text=True,
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "./gradlew test"}}))
+        self.assertIn("gradle --offline", json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertEqual(run('bash -c "pip install x"'), "ask")
         self.assertEqual(run('bash -c "rm -rf /"'), "deny")
 

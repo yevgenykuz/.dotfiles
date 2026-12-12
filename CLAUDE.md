@@ -77,7 +77,7 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   to live Claude config: the targets of the symlinked global files above, and any project's
   `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. It also
   denies `claude-approve add|exclude|remove` in any Bash command (Claude may run `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
-  destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
+  builds that may download dependencies (mvn, gradle, go, cargo, dotnet, swift, sbt; offline runs pass), destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
   the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. It parses the command
   shell-style and ignores quoted text (commit messages, grep patterns, here-docs fed to cat), but checks text that
   runs (`sh -c`, `eval`, `$(...)`, here-docs fed to a shell). Test a
