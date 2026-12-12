@@ -243,7 +243,9 @@ Baseline settings
 * ``risk-guard.py`` (a hook on every shell command; the global ``CLAUDE.md`` tells Claude the same):
 
   - **asks** before installing or pulling anything (package managers, npx/uvx, docker pull/run/build, helm,
-    terraform init, git clone, wget, ``curl -o``, ``curl | sh``); deleting recursively or by force, or losing git
+    terraform init, git clone, wget, ``curl -o``, ``curl | sh``) and builds that may download dependencies
+    (mvn, gradle, go, cargo, dotnet, swift, sbt) unless run offline; deleting recursively or by force (not below
+    Claude's temp dir, or a ``__pycache__``), or losing git
     work (``reset --hard``, ``clean``, ``rebase``, ``branch -D``, force-push, ...); ``sudo`` and system settings
     (cron, launchctl, systemctl, ``defaults write``, ``git config --global``); changing infrastructure
     (kubectl/helm/terraform/aws/gcloud/az, ``docker rm``); GitHub actions others see (PRs, issues, releases,
@@ -253,9 +255,9 @@ Baseline settings
     ``~``, force-push to ``main``/``master`` (run those yourself if you really need one)
   - checks only the command itself: quoted text (a commit message, a grep pattern, a here-doc fed to ``cat``)
     is ignored, while text that runs (``bash -c "..."``, ``eval``, ``$(...)``, a here-doc fed to a shell) is checked.
-    A command it can't parse is checked as raw text.
-  - not caught: builds that fetch dependencies on the way (go build/test, mvn, gradle) - the instruction covers
-    them.
+    Python/node code (``-c`` or a here-doc) that can start a process is checked like a shell command; other code
+    only for secret files it opens (``open(".env")``). A command it can't parse is checked as raw text.
+  - not caught: builds started by make, scripts or npm scripts - the instruction covers them.
     Check a command with ``python3 ~/.dotfiles/claude/hooks/risk-guard.py --test '<command>'``
 * The "bypass all permissions" mode is disabled; MCP servers from a cloned repo's ``.mcp.json`` need approval.
 * Slack alert when a session waits for a permission or an answer, or sits idle waiting for your next prompt
@@ -296,8 +298,11 @@ Approved folders
   ``.claude/hooks/`` and ``.mcp.json``
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
 * Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
-  (deny rules + the guard). It may run the read-only ``check`` / ``list``, and is told to before asking you to
-  approve a folder
+  (deny rules + the guard). It may read them where approved (to compare the live hooks with this repo), run the
+  read-only ``check`` / ``list``, and is told to before asking you to approve a folder
+* shell commands are read for paths by best effort: code in ``python3 - <<'EOF'`` counts only for its quoted
+  paths, grep/sed patterns and ``echo``/``printf`` text are not paths, and ``$VAR`` set earlier in the command
+  (and ``$TMPDIR``) is filled in. Check one with a hook call (see the tests in ``claude/tests/``)
 
 .. code-block:: bash
 

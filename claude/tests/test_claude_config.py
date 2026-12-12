@@ -149,6 +149,110 @@ RISK_CASES = [
     (ASK, "bash -c '(set)'"),
     (ASK, 'f() { (set); }'),
     (ASK, "python3 -c \"import os; os.system('(set)')\""),
+    # key files: any name in a shell command; in interpreter code only a quoted name or one after a /
+    (PASS, ".venv/bin/python - <<'EOF'\nprint([(m.key, m.name) for m in mem if m.key not in wiki])\nEOF"),
+    (PASS, 'python3 -c "print(cfg.key)"'),
+    (PASS, "node -e 'const k = cert.pem; f(opts.key)'"),
+    (PASS, "python3 - <<'EOF'\nd = {}\nd.key = 1\nEOF"),
+    (ASK, 'cat server.key'),
+    (ASK, 'cp certs/tls.pem /tmp/x'),
+    (ASK, 'python3 -c "print(m.key)"; cat m.key'),           # the shell part still counts
+    (ASK, "python3 -c \"open('server.key').read()\""),
+    (ASK, "python3 - <<'EOF'\nprint(open(\"certs/tls.pem\").read())\nEOF"),
+    (ASK, "python3 - <<'EOF'\nprint(open(f\"{d}/id.p12\").read())\nEOF"),
+    (ASK, "node -e \"fs.readFileSync('./app.key')\""),
+    (ASK, "bash -c 'cat m.key'"),                             # shell code inside bash -c is a shell view
+    (ASK, "python3 -c \"import os; os.system('cat m.key')\""),  # code that starts a process: shell rules
+    (ASK, "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('cp m.key /tmp', shell=True)\nEOF"),
+    (ASK, "python3 -c \"import os; os.popen('cat m.key')\""),
+    (ASK, "node -e \"require('child_process').execSync('cat m.key')\""),
+    (ASK, "ruby -e 'puts `cat m.key`'"),
+    (ASK, "perl -e 'print qx(cat m.key)'"),
+    (ASK, "osascript -e 'do shell script \"cat m.key\"'"),
+    (ASK, "python3 -c \"import os as o; getattr(o, 'sys' + 'tem')('cat m.key')\""),  # dynamic call
+    (ASK, "python3 -c \"__import__('o' + 's').system('cat m.key')\""),
+    (ASK, "python3 -c 'print(\"cat m.key\")' | sh"),          # output run by a shell
+    (ASK, "python3 -c 'print(\"cat m.key\")' | sudo bash"),
+    (ASK, "python3 -c 'print(\"m.key\")' | xargs cat"),
+    (ASK, "sudo python3 -c 'print(m.key)'"),                   # (asks for sudo)
+    (ASK, "python3 -c \"open('.env').read()\""),             # other secret names: unchanged in code
+    # code that can't start a process: commands in its strings are text (a README it writes), only secret files count
+    (PASS, "python3 - <<'EOF'\nopen('README.md', 'w').write('pip install -r req.txt\\ndocker compose up -d\\n'"
+           "'git clone x\\nrm -rf build\\nsudo make install\\n')\nEOF"),
+    (PASS, "python3 - <<'EOF'\nhistory = []\nfor h in history: print(h)\nEOF"),
+    (PASS, "python3 -c \"s = 'run git reset --hard to undo, or ssh host'\""),
+    (PASS, "python3 - <<'EOF'\ns = 'Copy .env.example to .env and edit it'\nEOF"),
+    (PASS, "node -e \"console.log('npm install left-pad')\""),
+    (ASK, "python3 -c \"import subprocess; subprocess.run(['pip', 'install', 'x'])\""),
+    (ASK, "python3 - <<'EOF'\nimport os\nos.system('rm -rf build')\nEOF"),
+    (ASK, "python3 -c \"print('pip install x')\" | sh"),
+    (ASK, "python3 -c \"print('rm -rf build')\" | bash -s"),
+    (ASK, "python3 -c \"exec('import os; os.sys' + 'tem(\\\"pip install x\\\")')\""),
+    (ASK, "python3 - <<'EOF'\nfrom pathlib import Path\nprint(Path('.env').read_text())\nEOF"),
+    (ASK, "python3 -c \"print(open(f'{d}/.netrc').read())\""),
+    # printing the environment: only where a command starts
+    (PASS, 'ls -a | grep -i env'),
+    (PASS, 'grep -rn env src'),
+    (PASS, 'echo env'),
+    (PASS, 'git log --grep set'),
+    (ASK, 'sudo env'),
+    (ASK, 'cd x; env'),
+    (ASK, '/usr/bin/env | grep X'),
+    (ASK, 'command printenv HOME'),
+    (ASK, "python3 -c \"import os; os.system('env')\""),
+    # info-only build calls with redirects
+    (PASS, 'mvn -v 2>&1 | head -1'),
+    (PASS, 'gradle --version 2>/dev/null | grep -m1 Gradle'),
+    (PASS, 'mvn -v > v.txt'),
+    (ASK, 'mvn test 2>&1 | tail'),
+    (ASK, 'mvn -v 2>&1 test'),
+    (ASK, 'gradle --version && gradle build'),
+    # listing taps, gh help
+    (PASS, 'brew tap'),
+    (PASS, 'brew tap | grep -i sass'),
+    (ASK, 'brew tap user/repo'),
+    (PASS, 'gh repo create --help | grep -E -- "--private"'),
+    (PASS, 'gh pr create -h'),
+    (ASK, 'gh pr create --title x --body y'),
+    (ASK, 'gh pr create --help; gh pr create --title x'),
+    (ASK, 'gh pr create -H feature --title x'),       # -H is --head, not help
+    # rm -r/-f below Claude's temp dir or of tool caches: passes; anything else still asks
+    (PASS, 'rm -rf "$TMPDIR/build"'),
+    (PASS, 'rm -rf ${TMPDIR}/x/y'),
+    (PASS, f'rm -rf /private/tmp/claude-{os.getuid()}/s/1/scratchpad/build; hugo -d x'),
+    (PASS, f'D=/private/tmp/claude-{os.getuid()}/s/1/scratchpad/regress && rm -rf $D && mkdir -p $D'),
+    (PASS, 'T=$TMPDIR/sbx && rm -rf "$T" && mkdir -p "$T"'),
+    (PASS, 'R="$TMPDIR/prc-test"; NO="$TMPDIR/prc-missing"; rm -rf "$R" "$NO"'),
+    (PASS, 'rm -r claude/hooks/__pycache__'),
+    (PASS, '/bin/rm -r /x/y/__pycache__ && git status --short'),
+    (PASS, f'rm -rf $TMPDIR/x/*'),
+    (ASK, 'rm -rf "$TMPDIR"'),
+    (ASK, 'rm -rf "$TMPDIR/"'),
+    (ASK, 'rm -rf $TMPDIR/*'),
+    (ASK, 'rm -rf $TMPDIR/../x'),
+    (ASK, 'rm -rf "$TMPDIR/x" src'),
+    (ASK, 'rm -rf $TMPDIR/x/link/'),
+    (ASK, f'rm -rf /private/tmp/claude-{os.getuid()}'),
+    (ASK, f'rm -rf /private/tmp/claude-{os.getuid()}x/y'),
+    (ASK, 'rm -rf /tmp/other/x'),
+    (ASK, 'D=src; rm -rf $D'),
+    (ASK, 'D=$TMPDIR/x; D=src; rm -rf $D'),
+    (ASK, 'TMPDIR=$HOME; rm -rf $TMPDIR/x'),
+    (ASK, 'TMPDIR=/Users/me rm -rf $TMPDIR/x'),
+    (ASK, 'rm -rf $D'),
+    (ASK, 'D=$(mktemp -d); rm -rf $D'),
+    (ASK, 'for d in a b; do rm -rf $d; done'),
+    (ASK, 'cd $TMPDIR && rm -rf build'),
+    (ASK, 'rm -rf .venv'),
+    (ASK, 'rm -rf __pycache__/../src'),
+    (ASK, 'rm -rf *__pycache__'),
+    (ASK, 'rm -rf "$TMPDIR/x" && rm -rf src'),
+    (ASK, "bash -c 'rm -rf $TMPDIR/../x'"),
+    (ASK, 'sudo rm -rf $TMPDIR/x'),                   # asks for sudo
+    (ASK, 'git rm -q -f .gitmodules'),                # rm that is not the program: not judged by the exception
+    (ASK, 'rm -rf $TMPDIR/x; git rm -rf src'),
+    (ASK, 'env rm -rf src'),
+    (ASK, 'echo src | xargs rm -rf'),
     # builds that may download dependencies: ask, unless offline or info-only
     (ASK, './gradlew test'),
     (ASK, 'gradle build'),
@@ -386,6 +490,117 @@ class DirGuard(unittest.TestCase):
         cmd = "sh -c '\ncat > x.py <<\"EOF\"\nls /etc\nEOF\n'"
         self.assertEqual(dg.strip_data_heredocs(cmd, p), cmd)
         self.assertEqual(dg.strip_data_heredocs("cat > x.py <<'EOF'\nls /etc\nEOF", p), "cat > x.py <<'EOF'")
+
+    def test_false_positives(self):
+        p, o, scratch = self.proj, self.other, f"/tmp/claude-{os.getuid()}/s/1/scratchpad"
+        os.makedirs(f"{self.home}/secret|x")  # a real path with a regex character, outside the approved folders
+        code = "s = '''\n  \"~/.gnupg\",\n  \"/etc\": 1,\n'''\nratio = a / b\nx = '/dev/null), ; (ASK, flock'\n"
+        cases = [
+            # regex and sed patterns are not paths
+            ("allow", "git ls-files | grep '/TODO.md$'"),
+            ("allow", "sed -i '' -e '/maven-help-plugin/{n;s/3\\.5\\.1/3.6.0/;}' pom.xml"),
+            ("allow", "sed -i '' '/^inputs:/{s/a/b/;}' f.yml"),
+            ("allow", "sed -i -e '/x/d' --expression='/^y$/d' f.txt"),
+            ("allow", 'grep -nE "/Users/|myhost|192\\.168\\." f'),
+            ("allow", 'grep -o "/fonts/[a-z0-9-]*\\.woff2" f'),
+            ("allow", "grep -oE '/Archives/[^\"]+primary_doc\\.xml' f"),
+            ("allow", 'grep -o "/\\* [a-z-]* \\*/" f'),
+            ("deny", "cat /etc/hosts"),
+            ("deny", "cat '/etc/hosts'"),
+            ("deny", "grep x /etc/ho*"),
+            ("deny", f"cat '{self.home}/secret|x'"),                 # exists as written: a path
+            ("deny", "sed -i '' -e s/a/b/ /etc/hosts"),              # the file sed -i edits is still a write
+            ("deny", f"sed -i '' s/a/b/ {o}/f"),
+            ("deny", f"sed -i -e '/x/d' {o}/f"),
+            ("deny", f"sed -i.bak -f script.sed {o}/f"),
+            ("deny", f"sed -i -e '/x/d' -- {o}/f"),
+            ("deny", "echo hi > '/etc/x$'"),                         # writes: regex characters change nothing
+            ("deny", "cp x '/etc/a|b'"),
+            ("deny", "touch '/etc/^x'"),
+            # a quoted here-doc fed to an interpreter is code: only its path literals count, as reads
+            ("allow", f"cd {p} && python3 - <<'EOF'\n{code}EOF"),
+            ("allow", f".venv/bin/python - \"$R/x\" <<'EOF'\nprint(1 / 2)\nEOF"),
+            ("allow", f"node <<'EOF'\nconst r = a / b; // see /etc\nEOF"),
+            ("deny", "python3 - <<'EOF'\nprint(open('/etc/hosts').read())\nEOF"),
+            ("deny", "python3 - <<'EOF'\nprint(open(\"~/x\").read())\nEOF"),   # ~ is not approved here
+            ("deny", "python3 - <<EOF\n$(cat /etc/hosts)\nEOF"),                 # unquoted: $(...) runs
+            ("deny", "python3 x.py | sh <<'EOF'\nls /etc\nEOF"),
+            ("deny", "sh <<'EOF'\npython3 - <<'X'\nX\nls /etc\nEOF"),
+            ("deny", "python3 - <<'EOF' && ls /etc\nprint(1)\nEOF"),
+            ("deny", "python3 - <<'EOF'\nprint(1)\nEOF\nls /etc"),
+            ("deny", "python3 $(cat /etc/hosts) - <<'EOF'\nprint(1)\nEOF"),
+            ("deny", "python3 - <<'EOF'\nprint(1)\nEOF \nls /etc"),                # 'EOF ' does not end it
+            ("deny", "cd /etc && python3 - <<'EOF'\nprint(1)\nEOF"),
+            # two interpreter here-docs in one command (a / b read as the path / before), commands before them
+            ("allow", ".venv/bin/python - <<'EOF'\nimport requests\nj = requests.get(\"https://x.example/v2/bars\").json()"
+                      "\nf = d / s\nstep = f.shift(-1) / f\nEOF\n.venv/bin/python - <<'EOF'\nprint(a / b)\nEOF"),
+            ("allow", f"mkdir -p {scratch}/d && cd {scratch}/d && python3 - <<'PYEOF'\nx = a / b\nPYEOF"),
+            ("allow", "python3 -I - arg <<'EOF'\nx = a / b\nEOF"),
+            ("deny", f"mkdir -p {o}/d && python3 - <<'EOF'\nx = 1\nEOF"),              # commands before: checked
+            ("deny", "cd /etc; python3 - <<'EOF'\nx = 1\nEOF"),
+            # the here-doc is data, not the script: still read
+            ("deny", "python3 -c 'import os; os.system(input())' <<'EOF'\nls /etc\nEOF"),
+            ("deny", "python3 -uc 'import sys; exec(sys.stdin.read())' <<'EOF'\nls /etc\nEOF"),
+            ("deny", "perl -E 'system(<STDIN>)' <<'EOF'\nls /etc\nEOF"),
+            ("deny", "node -e 'x' <<'EOF'\nls /etc\nEOF"),
+            ("deny", "python3 run.py <<'EOF'\nls /etc\nEOF"),
+            ("deny", "python3 -m runner <<'EOF'\nls /etc\nEOF"),
+            ("deny", "python3 <<'EOF' -c 'import os; os.system(input())'\nls /etc\nEOF"),
+            ("deny", "cat x | python3 - <<'EOF' | sh\nls /etc\nEOF"),
+            # echo/printf arguments are text; missing top-level paths in a read are patterns
+            ("allow", "printf '%s\\n' '/Users/' 'myhost' '/etc' > patterns.txt"),
+            ("allow", "echo /etc/passwd /Users"),
+            ("allow", "grep -rn x . | grep -v '/build/'"),
+            ("allow", "ls -a | grep -c /tags"),
+            ("deny", "echo x > /etc/x"),                                         # redirects are still checked
+            ("deny", "printf x >> /etc/x"),
+            ("deny", "cat /etc"),
+            ("deny", "touch /newdir"),                                           # writes: still checked
+            ("deny", "cp x /newfile"),
+            ("deny", "ls /Users"),
+            # variables set earlier in the command, and $TMPDIR (Claude's temp dir)
+            ("allow", f"S={scratch}; cd {self.dot}; mkdir -p $S/projects"),
+            ("allow", f"cd {self.dot}; mkdir -p \"$TMPDIR/x\""),
+            ("allow", "export D=$TMPDIR/b; rm -rf ${D}"),
+            ("deny", f"S={o}; touch $S/x"),
+            ("deny", "S=/etc; cat $S/hosts"),
+            ("deny", "TMPDIR=/etc; cat $TMPDIR/hosts"),
+            ("deny", f"S={scratch}; S=/etc; touch $S/x"),
+            ("deny", f"cd {self.dot}; touch $UNKNOWN/x"),           # unknown: relative to the folder, as before
+            # the command's own streams
+            ("allow", "echo x > /dev/fd/2"),
+        ]
+        for want, cmd in cases:
+            with self.subTest(cmd=cmd):
+                got, reason = self.run_guard("Bash", {"command": cmd}, p)
+                self.assertEqual(got, want, reason)
+
+    def test_protected_files_readable(self):
+        p, c = self.proj, os.path.join(self.home, ".claude")
+        os.makedirs(f"{c}/hooks")
+        for f in ("settings.json", "settings.machine.json", "hooks/dir-guard.py"):
+            open(f"{c}/{f}", "w").close()
+        # not approved: still denied, like any folder
+        self.assertEqual(self.run_guard("Read", {"file_path": f"{c}/settings.json"}, p)[0], "deny")
+        with open(self.list, "a") as f:
+            f.write(f"{c}\n")
+        for tool, ti in [("Read", {"file_path": f"{c}/settings.json"}),
+                         ("Grep", {"pattern": "x", "path": f"{c}/hooks"}),
+                         ("Bash", {"command": f"cmp {c}/hooks/dir-guard.py x; jq . {c}/settings.machine.json"}),
+                         ("Read", {"file_path": self.list})]:
+            with self.subTest(tool=tool, ti=ti):
+                self.assertEqual(self.run_guard(tool, ti, p)[0], "allow")
+        for tool, ti, project in [("Write", {"file_path": f"{c}/settings.json"}, p),
+                                  ("Edit", {"file_path": f"{c}/hooks/dir-guard.py"}, p),
+                                  ("Write", {"file_path": self.list}, p),
+                                  ("Bash", {"command": f"echo x > {c}/settings.json"}, p),
+                                  ("Bash", {"command": f"cp x {c}/hooks/"}, p),
+                                  ("Bash", {"command": f"sed -i '' s/a/b/ {c}/settings.machine.json"}, p),
+                                  ("Write", {"file_path": f"{c}/settings.json"}, c),   # even from a ~/.claude session
+                                  ("Bash", {"command": "rm hooks/dir-guard.py"}, c)]:
+            with self.subTest(tool=tool, ti=ti):
+                got, reason = self.run_guard(tool, ti, project)
+                self.assertEqual(got, "deny", reason)
 
     def test_deny_message_says_what_to_do(self):
         got, reason = self.run_guard("Read", {"file_path": "/etc/hosts"}, self.proj)

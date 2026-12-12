@@ -15,7 +15,8 @@ Rules:
     Google Drive, Dropbox, ...) are always excluded.
   * Built-in allowances that Claude Code itself needs: its per-user temp dir (/tmp/claude-<uid>) and this
     session's project folder under ~/.claude/projects (transcripts, tool output, memory).
-  * The guard, its list, and Claude's user settings are always protected. Claude may run the read-only
+  * The guard, its list, and Claude's user settings are never written (reading them follows the approved-folder
+    rules, so comparing the live hooks with the repo works). Claude may run the read-only
     `claude-approve check|list`; `claude-approve add|exclude|remove` in a Bash command is always denied.
   * Writes stay in the session's project: the folder it started in (CLAUDE_PROJECT_DIR, which Claude Code
     sets for hooks), its current folder, and the two built-in allowances above. Other approved folders are
@@ -33,7 +34,12 @@ Rules:
   * Fails closed: a missing list or any internal error denies the tool call.
 
 Bash commands are checked by best effort, not sandboxed. The body of a quoted here-doc that a plain `cat` line
-writes into a regular file (`cat > f.py <<'EOF'`) is skipped as file content; every other here-doc body is read.
+writes into a regular file (`cat > f.py <<'EOF'`) is skipped as file content; a quoted here-doc that is the script
+of python/node/ruby/perl (`python3 - <<'EOF'`, not with -c/-e or a script file) counts only for its quoted path
+literals ('/etc/x', '~/x', outside ''' text blocks), as reads; every other here-doc body is read. Words that look
+like paths but are patterns are skipped in reads: tokens with regex characters (^ | \ ; an end $) that don't exist,
+missing top-level paths ('/build/'), and echo/printf arguments; writes are always checked. $VAR set earlier in the
+command (VAR=value) is filled in, and $TMPDIR is Claude's temp dir unless set there.
 
 Usage:
   dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny,
@@ -114,12 +120,16 @@ def load():
     return approved, excluded, ignored
 
 
-def verdict(p, rules, extra_ok=()):
-    """None if allowed, else a reason string."""
+def is_device(p):
+    return p in DEVICES or p.startswith("/dev/fd/")  # /dev/fd/1 and the like: the command's own streams
+
+
+def verdict(p, rules, extra_ok=(), write=True):
+    """None if allowed, else a reason string. The protected files may be read (where approved), never written."""
     approved, excluded, _ = rules
-    if p in DEVICES:
+    if is_device(p):
         return None
-    if any(under(p, x) for x in PROTECTED):
+    if write and any(under(p, x) for x in PROTECTED):
         return f"{p} is protected (Claude guard config / settings)"
     if any(under(p, x) for x in list(CLAUDE_TMP) + list(extra_ok)):
         return None
@@ -131,12 +141,22 @@ def verdict(p, rules, extra_ok=()):
     return f"{p} is not in an approved folder"
 
 
-def looks_like_path(tok):
-    """Filter out regexes like '/^foo/d' or sed expressions: an absolute token must exist or have an existing parent."""
+# Characters that make a token a regex or sed script, not a path: ^ | \ ; an end-of-line $ (not $VAR), or a
+# quantifier after ] or ) ('/TODO.md$', '/a/{n;s/x/y/}', "/Users/|myhost", '/fonts/[a-z]*\.woff2').
+REGEXY = re.compile(r"[\^|\\;]|\$(?![{\w])|[\])][+*?]")
+
+
+def looks_like_path(tok, write=True):
+    """Filter out regexes like '/^foo/d' or sed expressions: an absolute token must exist or have an existing parent.
+    A read token with regex characters must exist as written."""
+    if not write and REGEXY.search(tok) and not os.path.lexists(tok):
+        return False
     head = tok
     for ch in "*?[{":
         head = head.split(ch, 1)[0]
     head = head.rstrip("/") or "/"
+    if not write and head != "/" and os.path.dirname(head) == "/" and not os.path.lexists(head):
+        return False  # '/build/', '/tags': a pattern or text; reading a missing top-level path reads nothing
     if under(os.path.realpath(head), BRAIN):  # a brain path always counts, even in folders not created yet
         return True
     return os.path.exists(head) or os.path.isdir(os.path.dirname(head))
@@ -149,6 +169,24 @@ _REDIR = rf"[12]?>>?[ \t]*{_WORD}"
 DATA_HEREDOC = re.compile(rf"[ \t]*cat((?:[ \t]+(?:{_REDIR}|{_WORD}))*?)[ \t]+<<(-?)[ \t]*(['\"])([A-Za-z0-9_]+)\3"
                           rf"((?:[ \t]+(?:{_REDIR}|{_WORD}))*)[ \t]*")
 HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)")
+# `[cmd && cmd; ...] python3 [args] <<'EOF' [args]` on its own line: the quoted here-doc body is code for the
+# interpreter (its stdin), not shell. The commands before it (cd, mkdir, VAR=...) are still checked as usual.
+# Arguments: plain words, '...' or "..." with at most $VAR in them (no $(...), backticks, redirects or pipes).
+_ARG = r"(?:'[^'\n]*'|\"[^\"`\\\n$]*(?:\$\w+[^\"`\\\n$]*)*\"|[^\s'\"`;&|()<>\\]+)"
+_CMDS_BEFORE = rf"(?:{_ARG}(?:[ \t]+{_ARG})*[ \t]*(?:&&|\|\||;)[ \t]*)*"
+# Only when the here-doc is the script itself: options without c/e/p/E (no -c CODE, whose stdin would be data for
+# that code), then nothing or `-` (read the script from stdin) and its arguments; never a script file.
+INTERP_HEREDOC = re.compile(rf"[ \t]*{_CMDS_BEFORE}(?:[^\s'\"`;&|()<>\\]*/)?"
+                            rf"(?:python[0-9.]*|node|ruby|perl)(?:[ \t]+-[A-DF-Zabdf-oq-z0-9]+)*"
+                            rf"(?P<stdin>[ \t]+-(?:[ \t]+{_ARG})*?)?[ \t]+<<(?P<dash>-?)[ \t]*(?P<q>['\"])"
+                            rf"(?P<delim>[A-Za-z0-9_]+)(?P=q)(?P<after>(?:[ \t]+{_ARG})*)[ \t]*")
+TRIPLE_QUOTED = re.compile(r"'''.*?'''|\"\"\".*?\"\"\"", re.S)       # Python text blocks: file content, not paths
+PATH_LITERAL = re.compile(r"(['\"])((?:/|~/)[^'\"\s]*)\1")
+
+
+def code_paths(body):
+    """Paths in interpreter code: string literals that are a whole absolute or ~ path, outside triple-quoted text."""
+    return [m.group(2) for m in PATH_LITERAL.finditer(TRIPLE_QUOTED.sub("", body))]
 
 
 def data_heredoc_target_ok(args, cwd):
@@ -179,7 +217,8 @@ def prefix_closed(prefix):
 
 def strip_data_heredocs(cmd, cwd):
     """Drop the bodies of quoted here-docs that `cat` writes straight into a file: they are file content, not
-    commands or paths. Conservative: stops at the first other here-doc, since its body's end decides what follows."""
+    commands or paths. A quoted here-doc fed to python/node/ruby/perl is code: only its path literals stay, as reads.
+    Conservative: stops at the first other here-doc, since its body's end decides what follows."""
     if "mkfifo" in cmd:
         return cmd
     lines, out, i = cmd.split("\n"), [], 0
@@ -192,6 +231,17 @@ def strip_data_heredocs(cmd, cwd):
                         if (lines[j].lstrip("\t") if dash else lines[j]) == delim), None)
             if end is not None:
                 out.append(line)
+                i = end + 1
+                continue
+        m = INTERP_HEREDOC.fullmatch(line)
+        # words after the here-doc are script arguments only after `-` (else `python3 <<'X' -c CODE` is possible)
+        if m and (m.group("stdin") or not m.group("after").strip()) and prefix_closed("\n".join(out)):
+            delim, dash = m.group("delim"), m.group("dash")
+            end = next((j for j in range(i + 1, len(lines))
+                        if (lines[j].lstrip("\t") if dash else lines[j]) == delim), None)
+            if end is not None:  # keep the line, and the code's path literals as read-only `: path` lines
+                out.append(line)
+                out.extend(": " + shlex.quote(p) for p in code_paths("\n".join(lines[i + 1:end])))
                 i = end + 1
                 continue
         if HEREDOC_OP.search(line):
@@ -221,9 +271,9 @@ def bash_paths(cmd, cwd):
         else:
             seg.append(tok)
     segments.append(seg)
-    cur = cwd
+    cur, env = cwd, {}
     for seg in segments:
-        found, cur = segment_paths(seg, cur)
+        found, cur = segment_paths(seg, cur, env)
         yield from found
 
 
@@ -231,10 +281,29 @@ def is_redirect(tok):
     return tok.lstrip("0123456789") in REDIRECTS
 
 
-def segment_paths(seg, cur):
-    """Paths of one simple command: ([(path, is_write)], working dir after it)."""
+def expand_vars(tok, env):
+    """tok with $VAR / ${VAR} set earlier in the command (VAR=value) filled in. $TMPDIR, unless set there, is Claude's
+    temp dir (what the sandbox gives commands). Other variables stay as written (read as a relative path)."""
+    def var(m):
+        name = m.group(1) or m.group(2)
+        if name in env:
+            return env[name]
+        return CLAUDE_TMP[0] if name == "TMPDIR" else m.group(0)
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", var, tok)
+
+
+def is_assignment(tok):
+    return "=" in tok and not tok.startswith("=") and tok.split("=", 1)[0].isidentifier()
+
+
+def segment_paths(seg, cur, env=None):
+    """Paths of one simple command: ([(path, is_write)], working dir after it). env: variables set so far."""
+    env = {} if env is None else env
     found, words, name, redirect = [], [], None, None
     for tok in seg:  # collect redirect targets, skip VAR=value and prefix commands, find the program
+        tok = expand_vars(tok, env)
+        if is_assignment(tok) and (name is None or name in ("export", "local", "readonly", "declare")):
+            env[tok.split("=", 1)[0]] = tok.split("=", 1)[1]
         if is_redirect(tok):
             redirect = tok.lstrip("0123456789")
             continue
@@ -243,7 +312,7 @@ def segment_paths(seg, cur):
                 found.append((real(tok, cur), redirect not in ("<", "<<<")))
             redirect = None
         elif name is None:
-            if "=" in tok and not tok.startswith("=") and tok.split("=", 1)[0].isidentifier():
+            if is_assignment(tok):
                 continue  # VAR=value prefix, command still to come
             if tok not in PREFIX_CMDS:
                 name = os.path.basename(tok)  # the program itself is not checked
@@ -251,6 +320,8 @@ def segment_paths(seg, cur):
             words.append(tok)
     writes = write_args(name, words)
     new_cur = cur
+    if name in ("echo", "printf"):  # their arguments are text, never files read (redirect targets are checked above)
+        words = []
     for i, w in enumerate(words):
         is_cd = name == "cd" and i == 0
         for j, part in enumerate(w.split("=")):
@@ -259,7 +330,7 @@ def segment_paths(seg, cur):
             candidate = part.startswith(("/", "~")) or ".." in part.split("/")
             if not (candidate or is_cd or i in writes):
                 continue
-            if part.startswith("/") and not looks_like_path(part):
+            if part.startswith("/") and not looks_like_path(part, i in writes):
                 continue
             p = real(part, cur)
             found.append((p, i in writes and (name != "dd" or j > 0)))
@@ -276,7 +347,7 @@ def write_args(name, words):
     if name in WRITE_ALL:
         return set(args)
     if name == "sed" and any(w.startswith(("-i", "--in-place")) for w in words):
-        return set(args)
+        return sed_files(words)
     if name == "perl" and any(w.startswith("-") and not w.startswith("--") and "i" in w for w in words):
         return set(args)
     if name == "dd":
@@ -286,6 +357,24 @@ def write_args(name, words):
         out |= {i for i, w in enumerate(words) if w.startswith("--target-directory=")}
         return out or set(args[-1:])
     return set()
+
+
+def sed_files(words):
+    """Indexes of the files sed -i edits: not its script (-e X, -f X, --expression=X, or the first argument without
+    -e/-f) and not the backup suffix of BSD `sed -i ''`."""
+    out, script_given, skip = [], False, False
+    for i, w in enumerate(words):
+        if skip:
+            skip = False
+        elif w in ("-e", "-f", "--expression", "--file"):
+            script_given, skip = True, True
+        elif w.startswith(("-e", "-f", "--expression=", "--file=")):
+            script_given = True
+        elif w.startswith("-") or (w == "" and i and words[i - 1] == "-i"):
+            continue
+        else:
+            out.append(i)
+    return set(out if script_given else out[1:])
 
 
 def git_options(words):
@@ -343,7 +432,7 @@ def live_config(p, live):
 
 def write_verdict(p, roots):
     """None if this session may write to p, else a reason string."""
-    if p in DEVICES or any(under(p, r) for r in roots):
+    if is_device(p) or any(under(p, r) for r in roots):
         return None
     return (f"{p} is outside this session's project ({roots[0]}). A session changes files only in its own project "
             f"(plus its notes and memory under ~/.claude/projects and Claude's temp dir); other approved folders are "
@@ -398,7 +487,7 @@ def hook():
         brain_writes, config_writes = [], []
         live = {os.path.realpath(f) for pattern in LIVE_LINKS for f in (glob.glob(pattern) or [pattern])}
         for p, write in tool_paths(tool, ti, cwd):
-            r = verdict(p, rules, extra)
+            r = verdict(p, rules, extra, write)
             if r:
                 deny(r)
             if write and under(p, BRAIN):  # never allowed silently, not even in a session opened in the brain

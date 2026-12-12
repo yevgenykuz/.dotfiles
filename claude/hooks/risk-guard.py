@@ -11,7 +11,7 @@ Categories (each command can match several; any "deny" wins):
                      .json/.xml/.csv/.txt/.html, by -o/-O, > or tee); builds that may download dependencies
                      (mvn/gradle and wrappers, go build/test/..., cargo, dotnet, swift, sbt) unless run offline
                      (mvn -o, gradle --offline, cargo --offline/--frozen, GOPROXY=off go, dotnet --no-restore)
-  destroy      ask   recursive/forced deletes, find -delete, rsync --delete, shred; git work that can be lost
+  destroy      ask   recursive/forced deletes (not of paths below Claude's temp dir or of __pycache__), find -delete, rsync --delete, shred; git work that can be lost
                      (reset --hard, clean -f, checkout/restore of files, branch -D, stash drop, rebase,
                      filter-branch, reflog expire, gc --prune, push --delete); chmod/chown -R
   catastrophic DENY  dd to a device, mkfs, disk partitioning/erasing, rm -rf of / ~ $HOME,
@@ -30,7 +30,10 @@ escapes, $(...), backticks, here-docs), and a quoted argument with spaces or she
 message, a grep pattern, a here-doc body fed to cat) counts as data. Text that is run as a command is checked as
 one: sh/bash/zsh -c '...', eval, watch, tmux (send-keys, new-window, ...), screen, script -c, flock -c,
 parallel, ssh, a here-doc or here-string fed to a shell, $(...), `...`, <(...); code given to
-python/node/perl/ruby (-c/-e or a here-doc) is checked as raw text. A quoted path with spaces ("~/my dir/.env")
+python/node/perl/ruby (-c/-e or a here-doc) is checked as raw text. Code that can start a process (os.system,
+subprocess, exec, spawn, child_process, backticks, getattr/eval...), or whose command pipes into a shell, gets every
+rule; other code only the secret-file rule, and there a name counts only quoted or after a / (open(".env") asks;
+m.key, or "pip install" in a string written to a README, passes). A quoted path with spaces ("~/my dir/.env")
 is still checked as a path. Within that, matching is a best-effort pattern check (also after sudo, cd x &&, or a
 path in front), so a false match only costs a prompt. "deny" patterns only match at a command position. Fails
 safe: a command that can't be parsed (e.g. an unclosed quote) is checked as raw text, and an internal error asks.
@@ -41,6 +44,7 @@ Usage:
   risk-guard.py --test CMD  prints the decision for CMD (exit 0 if it asks or denies, 1 if it passes)
 """
 import json
+import os
 import re
 import sys
 
@@ -55,11 +59,13 @@ KOPT = r"(?:\s+--?[\w-]+(?:[= ][^\s;&|]+)?)*?"  # flags with values: kubectl -n 
 SEG = r"[^;&|\n]*"                           # rest of the same simple command
 GIT = r"git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+"
 
-RULES = []  # (decision, category, label, regex)
+# (decision, category, label, regex, where, unless). where: "shell" (shell commands, and interpreter code that can
+# start a process), "code" (interpreter code that can't) or "both". unless(view): True if the match is harmless.
+RULES = []
 
 
-def add(decision, cat, label, rx):
-    RULES.append((decision, cat, label, re.compile(rx)))
+def add(decision, cat, label, rx, where="shell", unless=None):
+    RULES.append((decision, cat, label, re.compile(rx), where, unless))
 
 
 def prog(cat, names, subs=None, label=None, decision="ask"):
@@ -90,7 +96,7 @@ prog(I, r"gem", r"install|update", "gem")
 prog(I, r"bundle|bundler", r"install|update|add", "bundle")
 prog(I, r"composer", r"require|install|update|create-project", "composer")
 prog(I, r"mvn", r"dependency:get|dependency:resolve|dependency:go-offline", "mvn dependency")
-prog(I, r"brew", r"install|reinstall|upgrade|tap|bundle|fetch", "brew")
+prog(I, r"brew", r"install|reinstall|upgrade|tap(?=\s+[^\s;&|<>-])|bundle|fetch", "brew")  # bare `brew tap` lists
 prog(I, r"apt|apt-get|aptitude", r"install|upgrade|dist-upgrade|full-upgrade|build-dep|source|download", "apt")
 prog(I, r"dnf|yum|zypper|microdnf", r"install|upgrade|update|groupinstall|in|up", "dnf/yum")
 prog(I, r"pacman|yay|paru", r"-S\w*|-U\w*", "pacman")
@@ -157,9 +163,12 @@ def offline(flags):
     return r"(?!" + ARGS + r"\s(?:" + flags + r")(?=[\s;&|)]|$))"
 
 
+REDIRS = r"(?:\s+\d*\s*(?:&>>?|>&|>>?\|?|<)\s*[^\s;&|)]+)*"  # 2>&1, 2>/dev/null, > out.txt (spaced or not)
+
+
 def info_only(flags):
-    """Lookahead: the command is not just info flags (and nothing else)."""
-    return r"(?!(?:\s+(?:" + flags + r"))+\s*(?:$|[;&|)]))"
+    """Lookahead: the command is not just info flags (and redirects, and nothing else)."""
+    return r"(?!(?:\s+(?:" + flags + r"))+" + REDIRS + r"\s*(?:$|[;&|)]))"
 
 
 # Maven (mvn, mvnw, mvnd) and Gradle (gradle, gradlew): any goal or task. Offline: mvn -o/--offline,
@@ -195,7 +204,73 @@ BUILD_HINT = (" If the dependencies are probably cached already, an offline run 
 
 # --------------------------------------------------------------------------------------------- destroy
 D = "destroy"
-add("ask", D, "rm -r/-f", B + r"rm(?=\s)" + SEG + r"\s(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--recursive|--force)(?=\s|$)")
+RM_FLAG = re.compile(r"-[a-zA-Z]*[rRf][a-zA-Z]*|--recursive|--force")
+SEPS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "do", "then", "else"}
+TEMP_ROOTS = ("\0TMP", f"/private/tmp/claude-{os.getuid()}", f"/tmp/claude-{os.getuid()}")
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}  # regenerated by the tools that made them
+
+
+def expand(word, env):
+    """word with $VAR / ${VAR} replaced from env (VAR=value set earlier in the command); $TMPDIR, unless set there,
+    becomes the marker of Claude's temp dir. None if a variable is unknown."""
+    def var(m):
+        name = m.group(1) or m.group(2)
+        if env.get(name) is not None:
+            return env[name]
+        if name == "TMPDIR" and name not in env:
+            return "\0TMP"
+        raise KeyError(name)
+    try:
+        return re.sub(r"\$\{(\w+)\}|\$(\w+)", var, word)
+    except KeyError:
+        return None
+
+
+def temp_target(t):
+    """True if rm -rf of t can only remove something below Claude's temp dir, or a tool cache."""
+    if t is None or ".." in t.split("/") or t.endswith(("/", "/.")) or re.search(r"\$|`|_TEXT_|\\", t):
+        return False
+    if os.path.basename(t) in CACHES and not re.search(r"[*?\[]", t):
+        return True
+    for root in TEMP_ROOTS:
+        if t.startswith(root + "/"):
+            first = t[len(root) + 1:].split("/")[0]
+            return bool(first) and not re.search(r"[*?\[{]", first)
+    return False
+
+
+def rm_only_temp(view):
+    """unless() of the rm rule: every rm -r/-f in the view only deletes below Claude's temp dir ($TMPDIR, the
+    scratchpad, also through a VAR=path set earlier in the same command) or tool caches (__pycache__, ...)."""
+    env, seg = {}, []
+    for tok in view.split() + [";"]:
+        if tok not in SEPS:
+            seg.append(tok)
+            continue
+        words = seg[1:] if seg[:1] in (["export"], ["local"], ["readonly"]) else seg
+        while words and re.fullmatch(r"\w+=\S*", words[0]):
+            name, value = words[0].split("=", 1)
+            env[name] = expand(value, env)
+            words = words[1:]
+        while words and words[0] in ("command", "builtin", "nohup", "time"):
+            words = words[1:]
+        if any(re.sub(r".*/", "", w) == "rm" for w in words[1:]):  # git rm -f, xargs rm, ...: not judged here
+            return False
+        if words and re.sub(r".*/", "", words[0]) == "rm":
+            args, opts = [], True
+            for w in words[1:]:
+                if opts and w == "--":
+                    opts = False
+                elif not (opts and w.startswith("-")):
+                    args.append(w)
+            if any(RM_FLAG.fullmatch(w) for w in words[1:]) and not all(temp_target(expand(a, env)) for a in args):
+                return False
+        seg = []
+    return True
+
+
+add("ask", D, "rm -r/-f", B + r"rm(?=\s)" + SEG + r"\s(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--recursive|--force)(?=\s|$)",
+    unless=rm_only_temp)
 add("ask", D, "find -delete", B + r"find\b" + SEG + r"\s(?:-delete\b|-exec(?:dir)?\s+(?:[\w./-]*/)?(?:rm|shred|unlink)\b)")
 add("ask", D, "xargs rm", B + r"xargs\b(?:\s+-\S+)*\s+(?:[\w./-]*/)?(?:rm|shred|unlink)\b")
 add("ask", D, "rsync --delete", B + r"rsync\b" + SEG + r"\s--(?:delete|remove-source-files)")
@@ -268,7 +343,8 @@ add("ask", G, "gh action others see", B + r"gh\s+(?:"
     r"|repo\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)"
     r"|gist\s+(?:create|edit|delete)|secret\s+(?:set|delete)|variable\s+(?:set|delete)"
     r"|workflow\s+(?:run|enable|disable)|run\s+(?:cancel|rerun|delete)|label\s+(?:create|edit|delete|clone)"
-    r"|ssh-key\s+(?:add|delete)|gpg-key\s+(?:add|delete)|cache\s+delete|ruleset\b)")
+    r"|ssh-key\s+(?:add|delete)|gpg-key\s+(?:add|delete)|cache\s+delete|ruleset\b)"
+    r"(?!" + SEG + r"\s(?:--help|-h)(?=\s|$))")  # gh ... --help only prints the usage
 add("ask", G, "gh api write", B + r"gh\s+api\b(?=" + SEG + r"\s(?:(?:-X|--method)\s*(?!GET\b)[A-Za-z]+"
     r"|-f|-F|--field|--raw-field|--input)(?=\s|=|$))")
 
@@ -287,8 +363,12 @@ add("ask", E, "local web server", B + r"python[0-9.]*\s+-m\s+http\.server\b")
 S = "secrets"
 # (?<!\w\() : a name right before the ( makes it a function call in code given to python -c etc.
 # (defaultdict(set), foo(env)), not a subshell; (set), $(env) and `set` still ask.
-add("ask", S, "prints environment", r"(?<!\w\()" + B + r"(?:env|printenv|export\s+-p|set)(?=\s*(?:$|[|;&>)]))")
-add("ask", S, "printenv", B + r"printenv(?=\s)")
+# Only where a command starts (not `grep -i env`), after sudo/exec-style words; a quote counts as a start for code
+# given to os.system('env') and the like.
+CMD_START = (r"(?:^|(?<=[;&|(`\n'\"])|(?<=\$\())\s*(?:(?:sudo|doas|command|builtin|exec|nohup|time)\s+(?:-\S+\s+)*)*"
+             r"(?:[\w./~-]*/)?")
+add("ask", S, "prints environment", r"(?<!\w\()" + CMD_START + r"(?:env|printenv|export\s+-p|set)(?=\s*(?:$|[|;&>)'\"]))")
+add("ask", S, "printenv", CMD_START + r"printenv(?=\s)")
 add("ask", S, "shell history", B + r"(?:history(?=\s|$)|fc\s+-\w*l)")
 add("ask", S, "kubernetes secret", B + r"kubectl\b" + SEG + r"\s(?:get|describe|edit)\s+(?:secrets?\b|secret/\S+)")
 add("ask", S, "prints a token", B + r"(?:gcloud\s+auth\s+(?:application-default\s+)?print-(?:access|identity)-token"
@@ -297,10 +377,14 @@ add("ask", S, "prints a token", B + r"(?:gcloud\s+auth\s+(?:application-default\
     r"|op\s+(?:read|item\s+get|inject|run)|vault\s+(?:read|kv\s+get|token|login)"
     r"|security\s+(?:find-(?:generic|internet)-password|dump-keychain|export)"
     r"|kubectl\s+config\s+view\b" + SEG + r"--raw|docker\s+login|npm\s+token)")
-add("ask", S, "secret file", r"(?:^|(?<=[\s/'\"=<]))(?:\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w-]+)?"
-    r"|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.aws/credentials|credentials\.json|id_(?:rsa|ed25519|ecdsa|dsa)\w*"
-    r"|[\w-]*_webhook"
-    r"|[\w-]+\.(?:pem|p12|pfx|key|keystore|jks))(?=[\s'\";|&)]|$)")
+# In a shell command any mention counts. In code that can't start a process (python -c, a here-doc fed to node, ...)
+# only a quoted name or one after a / (open(".env"), f"{d}/tls.pem"): `m.key` there is attribute access, and
+# "copy .env.example to .env" in a string is text.
+SECRET_FILE = (r"(?:\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w-]+)?|\.npmrc|\.netrc|\.pgpass|\.pypirc"
+               r"|\.aws/credentials|credentials\.json|id_(?:rsa|ed25519|ecdsa|dsa)\w*|[\w-]*_webhook"
+               r"|[\w-]+\.(?:pem|p12|pfx|key|keystore|jks))(?=[\s'\";|&)`]|$)")
+add("ask", S, "secret file", r"(?:^|(?<=[\s/'\"=<]))" + SECRET_FILE)
+add("ask", S, "secret file", r"(?<=[/'\"])" + SECRET_FILE, where="code")
 
 
 # ------------------------------------------------------------------------------------- command parsing
@@ -318,6 +402,24 @@ TEXTY = re.compile(r"[\s;&|()<>`]")                     # a quoted part holding 
 PATHLIKE = re.compile(r"(?:/|~/|\./|\.\./|\$HOME\b|\$\{HOME\})[^\n]*")
 OPERATOR = re.compile(r";;|;|&&|\|\||\|&|\||&>>|&>|&|>>|>&|>\||>|<&|<>|<")
 TEXT = "_TEXT_"                                         # stands in for a quoted text argument in a view
+
+
+class Code(str):
+    """A view that is interpreter code (python -c, a here-doc fed to node, ...), not a shell command."""
+
+
+# Code that can start a process (os.system, subprocess, exec*, spawn*, child_process, backticks, qx, ...) may hold
+# shell commands in its strings, and dynamic calls (getattr, __import__, eval) can hide one: such code is checked
+# like a shell command, not with the looser code-only rules.
+SPAWNS = re.compile(r"\b(?:system|popen|subprocess|spawn\w*|exec\w*|child_process|shell_exec|passthru|proc_open|qx"
+                    r"|pty|commands|sh|plumbum|sarge|invoke|fabric|do\s+shell\s+script"
+                    r"|getattr|__import__|importlib|eval|compile|globals|require)\b|`|%x", re.I)
+# Output piped into a shell runs as commands: then code in the same command line is checked like a shell command.
+TO_SHELL = re.compile(r"\|&?\s*(?:sudo\s+)?(?:[\w./-]*/)?(?:sh|bash|zsh|dash|ksh|fish|xargs|source|\.)(?=\s|$)")
+
+
+def is_code(view, to_shell=False):
+    return isinstance(view, Code) and not to_shell and not SPAWNS.search(view)
 
 
 class ParseError(Exception):
@@ -525,7 +627,7 @@ class Parser:
         if "shell" in kinds:
             self.sub(body)
         elif "code" in kinds:
-            self.views.append(body)
+            self.views.append(Code(body))
         elif not quoted:  # an unquoted here-doc still runs its $(...) and `...`
             p = Parser(body, self.depth + 1)
             p.read_dq(None)
@@ -541,7 +643,7 @@ class Parser:
             elif runs_args and texty:  # typed keys end lines with a literal \n, \r or ^M: treat them as newlines
                 self.sub(re.sub(r"\\[nr]|\^M", "\n", value))
             elif (code and CODE_OPT.fullmatch(prev)) or (code and tag == "herestring"):
-                self.views.append(value)
+                self.views.append(Code(value))
             if SHELL_RX.fullmatch(value):
                 shell, kind = True, kind or "shell"
             elif CODE_RX.fullmatch(value):
@@ -568,8 +670,14 @@ def check(cmd):
     """-> (decision or None, [(category, label)])"""
     hits, decision = [], None
     texts = views(cmd)
-    for dec, cat, label, rx in RULES:
-        if any(rx.search(t) for t in texts) and (cat, label) not in hits:
+    to_shell = any(TO_SHELL.search(t) for t in texts if not isinstance(t, Code))
+    # an argument list (subprocess.run(['pip', 'install', 'x'])) read as the command line it runs
+    texts += [Code(re.sub(r"['\"]\s*,\s*['\"]", " ", t)) for t in texts if isinstance(t, Code) and SPAWNS.search(t)]
+    for dec, cat, label, rx, where, unless in RULES:
+        if (cat, label) in hits:
+            continue
+        if any(rx.search(t) and not (unless and not isinstance(t, Code) and unless(t)) for t in texts
+               if where == "both" or (where == "code") == is_code(t, to_shell)):
             hits.append((cat, label))
             if dec == "deny" or decision is None:
                 decision = dec if decision != "deny" else "deny"
