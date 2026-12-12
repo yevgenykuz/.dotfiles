@@ -7,7 +7,8 @@
 #
 # What it is for: keep private details out of PUBLIC repos - this machine's name, your login name, home paths,
 # private IPs, keys, tokens, webhooks, public SSH keys, key fingerprints, password-like values, secret-looking
-# files. The patterns live in scripts/secret-scan. Findings block the commit / push.
+# files. The patterns live in scripts/secret-scan. Findings block the commit / push, and so does a scan that
+# fails to run (secret-scan exit code >1, e.g. no temp dir in a sandbox): the check fails closed.
 # Only for public repos: private/internal GitHub repos are skipped (asked via gh); other hosts count as public.
 # At commit time a repo with no remote yet is skipped (the push check covers its first push).
 # Identity: where public-repo-check.authorEmail is set (git/personal-repos.gitconfig sets it for personal repos),
@@ -84,6 +85,13 @@ unsigned_commits() {  # unsigned_commits <rev-list args...>: "  <commit>  <subje
     grep -q '^gpgsig' <<<"$(git cat-file commit "$h" | sed '/^$/q')" || echo "  ${h:0:12}  $s"
   done
 }
+scan_failed_advice() {  # scan_failed_advice <commit|push>
+  {
+    echo "Nothing was checked (see the error above; e.g. no writable temp dir: \$TMPDIR missing or blocked by a sandbox)."
+    echo "Fix that and try again, or, if you have checked the changes yourself:"
+    echo "  git $1 --no-verify"
+  } >&2
+}
 identity_advice() {
   {
     echo "Allowed here (public-repo-check.authorEmail): $(git config --get-all public-repo-check.authorEmail | paste -sd' ' -)"
@@ -95,7 +103,9 @@ identity_advice() {
 if [ "${1:-}" = "--scan" ]; then
   [ -n "${2:-}" ] || { echo "usage: public-repo-check --scan <revs>" >&2; exit 2; }
   shift
-  if "$SCAN" --range "$@"; then echo "public-repo-check: nothing found in $*"; exit 0; fi
+  "$SCAN" --range "$@"; rc=$?
+  [ "$rc" -eq 0 ] && { echo "public-repo-check: nothing found in $*"; exit 0; }
+  [ "$rc" -gt 1 ] && echo "public-repo-check: the secret scan failed (exit code $rc); nothing was checked" >&2
   exit 1
 fi
 
@@ -114,7 +124,12 @@ if [ $# -eq 0 ]; then
   url="$(git remote get-url "$remote" 2>/dev/null)" || exit 0
   vis="$(cached_visibility "$url")"
   case "$vis" in private|internal) exit 0 ;; esac
-  report="$("$SCAN" --staged)" && exit 0
+  report="$("$SCAN" --staged)"; rc=$?
+  [ "$rc" -eq 0 ] && exit 0
+  if [ "$rc" -gt 1 ]; then   # fail closed, as for pushes
+    echo "public-repo-check: the secret scan failed (secret-scan exit code $rc), so this commit to $url is blocked." >&2
+    scan_failed_advice commit; exit 1
+  fi
   echo "public-repo-check: this commit to a ${vis/unknown/possibly public} repo ($url) would add:" >&2
   echo "$report" >&2
   advice commit
@@ -123,7 +138,7 @@ fi
 
 remote="$1" url="$2"
 vis="$(visibility "$url")"
-report="" ids="" unsigned=""
+report="" ids="" unsigned="" failed=""
 while read -r _ lsha _ rsha; do
   [ "$lsha" = "$ZERO" ] && continue                         # deleting a remote branch publishes nothing
   if [ "$rsha" = "$ZERO" ]; then range=("$lsha" --not "--remotes=$remote")   # new branch
@@ -131,9 +146,15 @@ while read -r _ lsha _ rsha; do
   out="$(bad_identities "${range[@]}")"; [ -n "$out" ] && ids="$ids$out"$'\n'
   out="$(unsigned_commits "${range[@]}")"; [ -n "$out" ] && unsigned="$unsigned$out"$'\n'
   case "$vis" in private|internal) continue ;; esac
-  out="$("$SCAN" --range "${range[@]}")"
+  out="$("$SCAN" --range "${range[@]}")"; rc=$?
+  [ "$rc" -gt 1 ] && failed="$failed  ${range[*]}"$'\n'
   [ -n "$out" ] && report="$report$out"$'\n'
 done
+if [ -n "$failed" ]; then   # fail closed: a scan that didn't run must not let the push through
+  echo "public-repo-check: the secret scan failed (secret-scan exit code >1), so this push to $url is blocked:" >&2
+  printf '%s' "$failed" >&2
+  scan_failed_advice push; exit 1
+fi
 if [ -n "$ids" ]; then
   echo "public-repo-check: this push to $url has commits with an identity not allowed in this repo:" >&2
   printf '%s' "$ids" >&2
