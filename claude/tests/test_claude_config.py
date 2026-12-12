@@ -334,6 +334,59 @@ class DirGuard(unittest.TestCase):
         self.assertIn("brain", reason)
         self.assertIn("live Claude config", reason)
 
+    def test_data_heredocs(self):
+        p, scratch = self.proj, f"/tmp/claude-{os.getuid()}/s/scratchpad"
+        body = "ratio = a / b\nsrc = '/etc/passwd'\nls /etc"
+        os.mkfifo(f"{p}/fifo")
+        cases = [
+            # the body of a quoted here-doc that cat writes into a file is file content, not paths
+            ("allow", f"cat > {scratch}/x.py <<'EOF'\n{body}\nEOF"),
+            ("allow", f'cat >> notes.md <<"EOF"\n{body}\nEOF'),
+            ("allow", f"cat <<'EOF' > x.py\n{body}\nEOF"),
+            ("allow", f"cat > x.py <<-'EOF'\n{body}\n\t\tEOF"),
+            ("allow", f"cat > a.py <<'A'\n{body}\nA\ncat > b.py <<'B'\n{body}\nB\npython3 a.py"),
+            ("allow", f"cd {p} && echo start\ncat > x.py <<'EOF'\n{body}\nEOF"),
+            # everything else is still read: the line itself, what follows the body, other here-docs
+            ("deny", "cat > /etc/x <<'EOF'\nhello\nEOF"),
+            ("deny", f"cat > x.py <<'EOF'\nhello\nEOF\nls /etc"),
+            ("deny", f"cat > x.py <<EOF\n{body}\nEOF"),                       # unquoted: $(...) in it runs
+            ("deny", f"cat <<'EOF'\n{body}\nEOF"),                            # stdout may feed a shell
+            ("deny", f"cat <<'EOF' | sh\n{body}\nEOF"),
+            ("deny", f"{{\ncat <<'EOF'\n{body}\nEOF\n}} | sh"),
+            ("deny", f"cat > /dev/stdout <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat > /dev/fd/1 <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat > fifo <<'EOF'\n{body}\nEOF"),
+            ("deny", f"mkfifo q; sh < q & cat > q <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat > x.py <<'EOF' && sh x.py\n{body}\nEOF"),
+            ("deny", f"sh -c \\\ncat > x.py <<'EOF'\n{body}\nEOF"),           # continuation: sh gets the body
+            ("deny", f"sh <<'A'\ncat > x.py <<'B'\nA\nls /etc\nB"),          # A ends the outer body first
+            ("deny", f"X=$(cat > x.py <<'EOF'\n{body}\nEOF\n)"),
+            ("deny", f"cat > x.py <<'EOF'\n{body}\nEOF \nls /etc"),           # 'EOF ' does not end it
+            ("deny", f"cat > x.py <<'EOF'\n{body}"),                         # never ends
+            ("deny", f"cat > $X <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat > x.py 2>/dev/null <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat >! /dev/stdout <<'EOF'\n{body}\nEOF"),             # zsh clobber
+            ("deny", f"cat > fif? <<'EOF'\n{body}\nEOF"),                     # glob onto the FIFO
+            ("deny", f"cat > =sh <<'EOF'\n{body}\nEOF"),
+            ("deny", f"command cat > x.py <<'EOF'\n{body}\nEOF"),
+            ("deny", f"cat > x.py <<'EOF' >&2\n{body}\nEOF"),
+            ("deny", f"cat > x.py <<'E'OF\n{body}\nEOF"),
+        ]
+        for want, cmd in cases:
+            with self.subTest(cmd=cmd):
+                got, reason = self.run_guard("Bash", {"command": cmd}, p)
+                self.assertEqual(got, want, reason)
+        # the file it writes is still checked: the brain still asks
+        got, _ = self.run_guard("Bash", {"command": f"cat > {self.home}/projects/brain/n.md <<'EOF'\n/\nEOF"}, p)
+        self.assertEqual(got, "ask")
+        # inside an open quote the cat line is text, not a command (dir-guard does not read quoted text at all)
+        spec = importlib.util.spec_from_file_location("dir_guard", DIR_GUARD)
+        dg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dg)
+        cmd = "sh -c '\ncat > x.py <<\"EOF\"\nls /etc\nEOF\n'"
+        self.assertEqual(dg.strip_data_heredocs(cmd, p), cmd)
+        self.assertEqual(dg.strip_data_heredocs("cat > x.py <<'EOF'\nls /etc\nEOF", p), "cat > x.py <<'EOF'")
+
     def test_deny_message_says_what_to_do(self):
         got, reason = self.run_guard("Read", {"file_path": "/etc/hosts"}, self.proj)
         self.assertEqual(got, "deny")

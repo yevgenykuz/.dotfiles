@@ -32,7 +32,8 @@ Rules:
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
-Bash commands are checked by best effort, not sandboxed.
+Bash commands are checked by best effort, not sandboxed. The body of a quoted here-doc that a plain `cat` line
+writes into a regular file (`cat > f.py <<'EOF'`) is skipped as file content; every other here-doc body is read.
 
 Usage:
   dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny,
@@ -141,8 +142,68 @@ def looks_like_path(tok):
     return os.path.exists(head) or os.path.isdir(os.path.dirname(head))
 
 
+# `cat [args] >file <<'EOF'` alone on its line: the quoted here-doc body is data that goes only into that file
+# plain words only: no quotes, expansions, globs or zsh's >! / =cmd, so the target checked is the file written
+_WORD = r"(?:[^\s'\"`$;&|(){}<>\\!=*?\[\]#])+"
+_REDIR = rf"[12]?>>?[ \t]*{_WORD}"
+DATA_HEREDOC = re.compile(rf"[ \t]*cat((?:[ \t]+(?:{_REDIR}|{_WORD}))*?)[ \t]+<<(-?)[ \t]*(['\"])([A-Za-z0-9_]+)\3"
+                          rf"((?:[ \t]+(?:{_REDIR}|{_WORD}))*)[ \t]*")
+HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)")
+
+
+def data_heredoc_target_ok(args, cwd):
+    """True if the cat line sends its stdout to regular files only (none under /dev or /proc, no FIFO)."""
+    targets = [(m.group(1), m.group(2)) for m in re.finditer(rf"([12]?)>>?[ \t]*({_WORD})", args)]
+    if not any(fd in ("", "1") for fd, _ in targets):
+        return False
+    for _, t in targets:
+        p = real(t, cwd)
+        if under(p, "/dev") or under(p, "/proc") or (os.path.lexists(p) and not os.path.isfile(p)):
+            return False
+    return True
+
+
+def prefix_closed(prefix):
+    """True if the text before a line leaves no open quote or backslash continuation (best effort)."""
+    if prefix.rstrip(" \t").endswith("\\"):
+        return False
+    lex = shlex.shlex(prefix, posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        list(lex)
+    except ValueError:
+        return False
+    return True
+
+
+def strip_data_heredocs(cmd, cwd):
+    """Drop the bodies of quoted here-docs that `cat` writes straight into a file: they are file content, not
+    commands or paths. Conservative: stops at the first other here-doc, since its body's end decides what follows."""
+    if "mkfifo" in cmd:
+        return cmd
+    lines, out, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        m = DATA_HEREDOC.fullmatch(line)
+        if m and data_heredoc_target_ok(m.group(1) + " " + m.group(5), cwd) and prefix_closed("\n".join(out)):
+            delim, dash = m.group(4), m.group(2)
+            end = next((j for j in range(i + 1, len(lines))
+                        if (lines[j].lstrip("\t") if dash else lines[j]) == delim), None)
+            if end is not None:
+                out.append(line)
+                i = end + 1
+                continue
+        if HEREDOC_OP.search(line):
+            return "\n".join(out + lines[i:])
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def bash_paths(cmd, cwd):
     """Yield (resolved path, is_write) for paths referenced by a shell command (best effort)."""
+    cmd = strip_data_heredocs(cmd, cwd)
     cmd = cmd.replace("\n", " ; ")  # newlines separate commands like ;
     cmd = cmd.replace("${HOME}", HOME).replace("$HOME", HOME)
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
