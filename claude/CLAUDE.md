@@ -31,7 +31,7 @@
 - Never claim anything about my identities (emails, names, accounts) without checking it with a command first.
   The account email Claude Code shows you is not necessarily my commit address. If you haven't checked, say so.
 - Before any push or PR to a public repository (or one whose visibility you don't know), whether I push or
-  you do: use the `public-push-review` skill, and report to me before it goes out.
+  you do: use the `public-push-review` skill (it says when to wait for my OK).
 
 ## Your own notes
 - Your plans, design notes and test logs always go in the project's folder under `~/.claude/projects`
@@ -102,9 +102,8 @@
 
 ## Sandbox
 - Bash is sandboxed. `git commit/push/tag/verify-commit`, `gh` and `docker` skip it only as a whole command:
-  no `cd`, `git -C`, `&&`, pipes or here-docs. Pass a commit message with `-m` or `-F <file>`, never on stdin.
-  Builds run offline; ask me to run downloads with `!`. If the sandbox blocks
-  something, tell me what and why; don't work around it.
+  no `cd`, `git -C`, `&&`, pipes or here-docs (commit messages: `-m` or `-F <file>`). Builds run offline; ask
+  me to run downloads with `!`. If the sandbox blocks something, tell me what and why; don't work around it.
 
 @~/.claude/machine.md
 @~/projects/brain/INDEX.md

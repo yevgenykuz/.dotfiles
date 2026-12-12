@@ -31,5 +31,6 @@ everything the push would publish, and report to the user before it goes out:
 - A `pre-commit` + `pre-push` hook (`public-repo-check`) also scans for common patterns. It doesn't replace
   your review: it can't judge context (employer names, work hosts), so review anyway.
 
-Report: the commits reviewed, the author/committer emails found, and any findings with what you propose; then
-wait for the user's OK before pushing.
+Report: the commits reviewed, the author/committer emails found, and any findings with what you propose. If the
+user already asked for this push and the review finds nothing, push right after the report: don't ask again.
+Otherwise (any finding, a PR, or nobody asked to push yet), wait for the user's OK before pushing.

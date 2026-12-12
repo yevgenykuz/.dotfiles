@@ -285,7 +285,9 @@ add("ask", E, "local web server", B + r"python[0-9.]*\s+-m\s+http\.server\b")
 
 # ---------------------------------------------------------------------------------------------- secrets
 S = "secrets"
-add("ask", S, "prints environment", B + r"(?:env|printenv|export\s+-p|set)(?=\s*(?:$|[|;&>)]))")
+# (?<!\w\() : a name right before the ( makes it a function call in code given to python -c etc.
+# (defaultdict(set), foo(env)), not a subshell; (set), $(env) and `set` still ask.
+add("ask", S, "prints environment", r"(?<!\w\()" + B + r"(?:env|printenv|export\s+-p|set)(?=\s*(?:$|[|;&>)]))")
 add("ask", S, "printenv", B + r"printenv(?=\s)")
 add("ask", S, "shell history", B + r"(?:history(?=\s|$)|fc\s+-\w*l)")
 add("ask", S, "kubernetes secret", B + r"kubectl\b" + SEG + r"\s(?:get|describe|edit)\s+(?:secrets?\b|secret/\S+)")

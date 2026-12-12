@@ -132,6 +132,23 @@ RISK_CASES = [
     (ASK, 'echo https://x.example | xargs curl -o t'),
     (ASK, '/usr/bin/curl -o t https://x.example'),
     (ASK, 'curl -s https://x.example -o x.json | sh'),  # piped into a shell: its own rule
+    # printing the environment: shell forms ask; the same word as a function argument in code passes
+    (PASS, '.venv/bin/python -c "from collections import defaultdict\nseen = defaultdict(set)"'),
+    (PASS, 'python3 -c "x = foo(env)"'),
+    (PASS, 'node -e "f(env)"'),
+    (ASK, 'set'),
+    (ASK, 'env | grep X'),
+    (ASK, 'export -p'),
+    (ASK, '(set)'),
+    (ASK, '( set )'),
+    (ASK, 'a;(set)'),
+    (ASK, 'true&&(env)'),
+    (ASK, 'echo x |(env)'),
+    (ASK, 'echo $(env)'),
+    (ASK, 'x=`set`'),
+    (ASK, "bash -c '(set)'"),
+    (ASK, 'f() { (set); }'),
+    (ASK, "python3 -c \"import os; os.system('(set)')\""),
     # builds that may download dependencies: ask, unless offline or info-only
     (ASK, './gradlew test'),
     (ASK, 'gradle build'),
