@@ -1,6 +1,6 @@
 {
   "_comment": "Baseline Claude Code user settings. install.sh merges: existing ~/.claude/settings.json <- this file <- ~/.claude/settings.machine.json (later wins; permission lists are unioned; hooks merge by matcher). Keys starting with _ are merge directives and are not written.",
-  "_remove": ["skipDangerousModePermissionPrompt", "includeCoAuthoredBy"],
+  "_remove": ["skipDangerousModePermissionPrompt", "includeCoAuthoredBy", "sandbox.filesystem.allowRead"],
   "model": "opus",
   "theme": "dark",
   "cleanupPeriodDays": 180,
@@ -63,6 +63,47 @@
       "Bash(terraform apply *)",
       "Bash(terraform destroy *)"
     ]
+  },
+  "sandbox": {
+    "_comment": "Starter OS sandbox for Bash (Seatbelt on macOS, bubblewrap+socat on Linux/WSL2, installed by install.sh). Confines what commands and everything they start can write (project, temp, the build caches below) and reach on the network (allowedDomains; other hosts prompt, or go to the classifier in auto mode). Reads are NOT confined beyond hidden credential folders: dir-guard stays the folder boundary. allowLocalBinding lets commands listen on and reach localhost (Gradle's file-lock socket, hugo server); outbound traffic stays on the allowlist. Java and Go can't download through the sandbox proxy (Java ignores it; Go on macOS can't verify TLS), so builds run offline and the user runs downloads with `!`. sandbox.filesystem.allowRead is in _remove: an earlier version opened public GnuPG files, which gpg can't use read-only. No unsandboxed retries; the excluded commands below run outside it (GPG signing and verify-commit, which need ~/.gnupg; keychain-backed gh credentials; docker) and still pass risk-guard and the permission rules. Docs: https://code.claude.com/docs/en/sandboxing",
+    "enabled": true,
+    "failIfUnavailable": false,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": ["git commit *", "git push *", "git tag *", "git verify-commit *", "gh *", "docker *"],
+    "filesystem": {
+      "allowWrite": [
+        "~/.m2/repository",
+        "~/.gradle",
+        "~/go/pkg/mod",
+        "~/Library/Caches/go-build",
+        "~/.cache/go-build",
+        "~/.cargo/registry",
+        "~/.cargo/git",
+        "~/.npm/_cacache"
+      ]
+    },
+    "network": {
+      "allowLocalBinding": true,
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "repo.maven.apache.org",
+        "repo1.maven.org",
+        "plugins.gradle.org",
+        "services.gradle.org",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "index.crates.io",
+        "static.crates.io",
+        "api.nuget.org"
+      ]
+    }
   },
   "hooks": {
     "PreToolUse": [

@@ -195,10 +195,15 @@ def read(path):
 
 class DirGuard(unittest.TestCase):
     def setUp(self):
-        # not under Claude's own temp dir (/tmp/claude-<uid>), which dir-guard lets every session write to
+        # not under Claude's own temp dir (/tmp/claude-<uid>), which dir-guard lets every session write to.
+        # /tmp/claude is writable inside Claude Code's sandbox (/var/tmp is not); /var/tmp is the fallback.
         base = os.path.realpath(tempfile.gettempdir())
         if base.startswith(os.path.realpath(f"/tmp/claude-{os.getuid()}")):
-            base = "/var/tmp"
+            try:
+                os.makedirs("/tmp/claude", exist_ok=True)
+                base = os.path.realpath("/tmp/claude")
+            except OSError:
+                base = "/var/tmp"
         self.home = os.path.realpath(tempfile.mkdtemp(dir=base))
         self.addCleanup(shutil.rmtree, self.home)
         j = lambda *p: os.path.join(self.home, *p)
@@ -315,6 +320,15 @@ class Settings(unittest.TestCase):
         self.assertIn("Read(**/.env.*)", deny)
         idle = [h for h in base["hooks"]["Notification"] if h["matcher"] == "idle_prompt"]
         self.assertEqual(idle[0]["hooks"][0]["command"], "~/.config/claude-alerts/notify.sh --hook")
+        sandbox = base["sandbox"]
+        self.assertTrue(sandbox["enabled"])
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
+        self.assertIn("git commit *", sandbox["excludedCommands"])
+        self.assertIn("github.com", sandbox["network"]["allowedDomains"])
+        self.assertTrue(sandbox["network"]["allowLocalBinding"])
+        self.assertIn("git verify-commit *", sandbox["excludedCommands"])
+        self.assertNotIn("allowRead", sandbox["filesystem"])
+        self.assertIn("sandbox.filesystem.allowRead", base["_remove"])
 
 
 class Install(unittest.TestCase):
@@ -333,6 +347,8 @@ class Install(unittest.TestCase):
             settings = json.load(f)
         self.assertIn("idle_prompt", [h["matcher"] for h in settings["hooks"]["Notification"]])
         self.assertIn("Read(**/.env.*)", settings["permissions"]["deny"])
+        self.assertTrue(settings["sandbox"]["enabled"])
+        self.assertNotIn("_comment", settings["sandbox"])
 
 
 class ClaudeMd(unittest.TestCase):

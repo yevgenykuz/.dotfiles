@@ -183,6 +183,7 @@ function install_packages() {
     docker.io docker-compose
     awscli ec2-ami-tools
     fd-find bat fzf ripgrep
+    bubblewrap socat
     gparted deluge bleachbit filezilla
     remmina remmina-plugin-rdp remmina-plugin-vnc
     vlc
@@ -228,6 +229,7 @@ function install_minimal_packages() {
     docker.io docker-compose
     awscli ec2-ami-tools
     fd-find bat fzf ripgrep
+    bubblewrap socat
   )
 
   sudo apt-get update
@@ -266,6 +268,7 @@ function install_packages_in_wsl() {
     tmux dbus-x11
     awscli ec2-ami-tools
     fd-find bat fzf ripgrep
+    bubblewrap socat
   )
 
   sudo apt-get update
