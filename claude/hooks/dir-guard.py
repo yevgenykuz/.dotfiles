@@ -37,7 +37,7 @@ Bash commands are checked by best effort, not sandboxed. The body of a quoted he
 writes into a regular file (`cat > f.py <<'EOF'`) is skipped as file content; a quoted here-doc that is the script
 of python/node/ruby/perl (`python3 - <<'EOF'`, not with -c/-e or a script file) counts only for its quoted path
 literals ('/etc/x', '~/x', outside ''' text blocks), as reads; every other here-doc body is read. Words that look
-like paths but are patterns are skipped in reads: tokens with regex characters (^ | \ ; an end $) that don't exist,
+like paths but are patterns are skipped in reads: tokens with regex characters (^ | \\ ; an end $) that don't exist,
 missing top-level paths ('/build/'), and echo/printf arguments; writes are always checked. $VAR set earlier in the
 command (VAR=value) is filled in, and $TMPDIR is Claude's temp dir unless set there.
 

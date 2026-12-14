@@ -338,6 +338,17 @@ RISK_CASES = [
 ]
 
 
+class HooksCompile(unittest.TestCase):
+    def test_no_warnings(self):
+        # a SyntaxWarning (an invalid escape like "\ " in a docstring) prints on every hook call, and a future
+        # Python makes it an error: then the hook can't start, and dir-guard (fail closed) blocks every tool call
+        import warnings
+        for path in (RISK_GUARD, DIR_GUARD):
+            with self.subTest(path=path), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                compile(read(path), path, "exec")
+
+
 class RiskGuard(unittest.TestCase):
     def test_cases(self):
         for want, cmd in RISK_CASES:
