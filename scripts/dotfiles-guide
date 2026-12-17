@@ -23,8 +23,9 @@
 #   dotfiles-guide            walk through all steps
 #   dotfiles-guide --status   only show the status of every step (changes nothing)
 #   dotfiles-guide --new-ssh-key <name>   macOS: an extra Touch ID SSH key ssh-<name> for the hosts you name
-#   dotfiles-guide --security    only the read-only security check (step 10)
 #                                         (step 9 already makes the default one-per-machine key)
+#   dotfiles-guide --security    only the read-only security check (step 10)
+#   dotfiles-guide --iterm2      macOS: apply the iTerm2 profile and settings (step 12); run with iTerm2 closed
 set -uo pipefail
 
 DOTFILES="$HOME/.dotfiles"
@@ -808,12 +809,103 @@ step_brain() {
   else todo "gh repo create failed"; LEFT+=("brain remote"); fi
 }
 
-# ------------------------------------------------------------------------------------ 12. manual steps
+# ---------------------------------------------------------------------------------- 12. iTerm2 (macOS)
+# The tracked profile (.local/iterm2-profiles/Imported.json, as the default) and the general settings below,
+# written to iTerm2's preferences. iTerm2 keeps its settings in memory and writes them all back when it quits,
+# so they are only changed while it is closed: `dotfiles-guide --iterm2`, run from Terminal.app. The guide
+# itself usually runs inside iTerm2, so step 12 only checks.
+ITERM_DOMAIN="${DOTFILES_ITERM_DOMAIN:-com.googlecode.iterm2}"   # tests point this at a plist file
+ITERM_PROFILE="$DOTFILES/.local/iterm2-profiles/Imported.json"
+ITERM_SETTINGS=(  # "key type value", Settings > ...
+  "CopySelection bool true"             # General > Selection > Copy to pasteboard on selection
+  "AllowClipboardAccess bool true"      # General > Selection > Applications in terminal may access clipboard
+  "PromptOnQuit bool false"             # General > Closing: no confirmation on quit...
+  "OnlyWhenMoreTabs bool false"         # ...or when closing several sessions
+  "QuitWhenAllWindowsClosed bool true"  # General > Closing > Quit when all windows are closed
+  "TabStyleWithAutomaticOption int 5"   # Appearance > General > Theme > Minimal
+  "ThreeFingerEmulates bool true"       # Pointer > General > Three-finger tap emulates middle click
+  "FocusFollowsMouse bool true"         # Pointer > General > Focus follows mouse
+  "BootstrapDaemon bool false"          # Advanced > Allow sessions to survive logging out and back in: No
+  "OpenArrangementAtStartup bool true"  # General > Startup > Open default window arrangement (needs one saved)
+)
+iterm_profile() {  # iterm_profile check|apply: is the tracked profile iTerm2's default / make it so
+  python3 - "$1" "$ITERM_DOMAIN" "$ITERM_PROFILE" <<'PY'
+import json, plistlib, subprocess, sys
+mode, domain, path = sys.argv[1:4]
+want = json.load(open(path))
+name, guid = want["Name"], want["Guid"]
+out = subprocess.run(["defaults", "export", domain, "-"], capture_output=True)
+prefs = plistlib.loads(out.stdout) if out.returncode == 0 and out.stdout else {}
+books = prefs.get("New Bookmarks") or []
+if not books:  # never opened: let iTerm2 create its settings first
+    print("iTerm2 has no profiles yet: open it once, quit it, then run this again"); sys.exit(1)
+have = next((b for b in books if b.get("Guid") == guid), None)
+if mode == "check":
+    if have is None: print(f"profile '{name}' is not installed"); sys.exit(1)
+    if prefs.get("Default Bookmark Guid") != guid: print(f"profile '{name}' is not the default"); sys.exit(1)
+    print(f"profile '{name}' is the default" + ("" if have == want else " (differs from the repo copy)")); sys.exit(0)
+# apply: replace the profile with the repo copy (same Guid) and make it the default
+prefs["New Bookmarks"] = [b for b in books if b.get("Guid") != guid] + [want]
+prefs["Default Bookmark Guid"] = guid
+subprocess.run(["defaults", "import", domain, "-"], input=plistlib.dumps(prefs), check=True)
+print(f"profile '{name}' installed as the default")
+PY
+}
+iterm_has_arrangement() { defaults read "$ITERM_DOMAIN" WindowArrangements &>/dev/null; }
+iterm_setting_ok() {  # iterm_setting_ok key type value
+  local cur want="$3"
+  cur="$(defaults read "$ITERM_DOMAIN" "$1" 2>/dev/null)" || return 1
+  [ "$2" = bool ] && { [ "$3" = true ] && want=1 || want=0; }
+  [ "$cur" = "$want" ]
+}
+step_iterm() {
+  step "12. iTerm2 settings (macOS)"
+  [ $IS_MAC = 1 ] || { info "macOS only."; return; }
+  if [ ! -d /Applications/iTerm.app ] && [ -z "${DOTFILES_ITERM_DOMAIN:-}" ]; then
+    todo "iTerm2 not installed (install.sh installs it)"; LEFT+=("iTerm2"); return
+  fi
+  info "Profile from ~/.dotfiles/.local/iterm2-profiles/Imported.json, settings as in README.rst 'Appendix: MacOS'."
+  local open=0 line key type val msg
+  if msg="$(iterm_profile check)"; then ok "$msg"; else todo "$msg"; open=1; fi
+  for line in "${ITERM_SETTINGS[@]}"; do
+    read -r key type val <<< "$line"
+    iterm_setting_ok "$key" "$type" "$val" || { todo "setting $key is not $val"; open=1; }
+  done
+  iterm_has_arrangement || info "No saved window arrangement yet: Window > Save Window Arrangement."
+  [ $open = 0 ] && { ok "general settings as in the README"; return; }
+  LEFT+=("iTerm2 settings")
+  info "To apply them, quit iTerm2 (Cmd+Q) and run in Terminal.app: dotfiles-guide --iterm2"
+}
+iterm_apply() {  # dotfiles-guide --iterm2
+  [ $IS_MAC = 1 ] || { echo "iTerm2 settings: macOS only."; return 1; }
+  step "iTerm2 settings"
+  if [ -z "${DOTFILES_ITERM_DOMAIN:-}" ] && pgrep -xq iTerm2; then
+    todo "iTerm2 is running: it would overwrite these settings when it quits."
+    info "Quit it (Cmd+Q), then run this again from Terminal.app: dotfiles-guide --iterm2"; return 1
+  fi
+  info "Replaces your 'Imported' profile with the repo copy. To keep edits made in iTerm2, first save the"
+  info "profile over ~/.dotfiles/.local/iterm2-profiles/Imported.json (Profiles > Other Actions > Save Profile as JSON)."
+  ask "Apply the profile and settings now?" y || return 1
+  local msg line key type val rc=0
+  if msg="$(iterm_profile apply)"; then ok "$msg"; else todo "$msg"; rc=1; fi
+  for line in "${ITERM_SETTINGS[@]}"; do
+    read -r key type val <<< "$line"
+    if [ "$key" = OpenArrangementAtStartup ] && ! iterm_has_arrangement; then
+      todo "$key not set: save a window arrangement first (Window > Save Window Arrangement), then run this again"
+      rc=1; continue
+    fi
+    defaults write "$ITERM_DOMAIN" "$key" "-$type" "$val" || { todo "couldn't set $key"; rc=1; }
+  done
+  [ $rc = 0 ] && ok "general settings applied"
+  info "Open iTerm2. By hand: iTerm2 menu > Make iTerm2 Default Term."
+  return $rc
+}
+
+# ------------------------------------------------------------------------------------ 13. manual steps
 step_manual() {
-  step "12. Manual steps (README.rst)"
+  step "13. Manual steps (README.rst)"
   if [ $IS_MAC = 1 ]; then
-    info "- 'Appendix: MacOS': system settings, Finder, iTerm2 profile import (~/.dotfiles/.local/iterm2-profiles)"
-    info "- iTerm2 default window arrangement"
+    info "- 'Appendix: MacOS': system settings, Finder, iTerm2 default term and window arrangement"
   else
     info "- 'Appendix: Linux Mint': keyboard layouts, preferred apps, applets"
   fi
@@ -865,9 +957,10 @@ new_ssh_key() {
 # --------------------------------------------------------------------------------------------------- main
 if [ "${1:-}" = "--new-ssh-key" ]; then new_ssh_key "${2:-}"; exit $?; fi
 if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
+if [ "${1:-}" = "--iterm2" ]; then iterm_apply; exit $?; fi
 bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
 info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"
-step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_brain; step_manual
+step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_brain; step_iterm; step_manual
 echo
 if [ ${#LEFT[@]} -eq 0 ]; then bold "All steps done."
 else bold "Still open: $(IFS=,; echo "${LEFT[*]}" | sed 's/,/, /g')"; info "Run dotfiles-guide again when ready."; fi

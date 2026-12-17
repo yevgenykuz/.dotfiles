@@ -99,6 +99,7 @@ Guided setup
     dotfiles-guide --status   # show the status of every step, change nothing
     dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key, see `Appendix: Touch ID (macOS)`_
     dotfiles-guide --security             # only the read-only security check (step 10)
+    dotfiles-guide --iterm2               # macOS: apply the iTerm2 profile and settings (step 12), iTerm2 closed
 
 =====  ===========================  ==============================================================================
 Step   What                         What it does / asks
@@ -131,7 +132,11 @@ Step   What                         What it does / asks
                                     exists; else creates the vault (README, INDEX, folders, a git repo with a signed
                                     first commit) and offers to create that private repo and push. Checks Obsidian
                                     (macOS) and that the remote stays private. See `Brain (shared notes)`_
-12     Manual leftovers             points to the appendices below
+12     iTerm2 (macOS)               checks that the tracked profile (``.local/iterm2-profiles/Imported.json``) is the
+                                    default and the settings listed in `Appendix: MacOS`_ are set. iTerm2 writes its
+                                    settings back when it quits, so they are applied only while it is closed: quit it
+                                    and run ``dotfiles-guide --iterm2`` from Terminal.app
+13     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
 | Every file the guide creates starts with a comment saying what it is for, who wrote it and when.
@@ -396,18 +401,23 @@ Screenshot:
 
 iTerm2 (do these after running ``install.sh``):
 
-* Click in menu bar > Make iTerm2 default Term
-* Settings > General > Selection > Copy to pasteboard on selection
-* Settings > General > Selection > Applications in terminal may access clipboard
-* Settings > General > Closing > Disable all
-* Settings > Appearance > General > Theme > Minimal
-* Settings > Profiles > Other Actions... > Import JSON profiles > import from file in ``~/.dotfiles/.local/iterm2-profiles`` and set as default (`Command+Shift+.` to show hidden files)
-* Settings > Pointer > General > Three-finger tap emulates middle click
-* Settings > Pointer > General > Focus follows mouse
-* Now restart iterm2 (click the icon in the dock it the window doesn't show up), and then > Window > Save window arrangement
-* Settings > General > Startup > Window restoration policy > Open default window arrangement
-* Settings > Advanced > Allow sessions to survive logging out and back in > set to ``No``
-* Restart to apply
+* Open iTerm2 once, then Window > Save Window Arrangement, and quit it (Cmd+Q)
+* In Terminal.app: ``dotfiles-guide --iterm2`` (guide step 12). It makes the tracked profile
+  (``~/.dotfiles/.local/iterm2-profiles/Imported.json``) the default and sets:
+
+  * General > Selection > Copy to pasteboard on selection; Applications in terminal may access clipboard
+  * General > Closing > no confirmations; quit when all windows are closed
+  * General > Startup > Window restoration policy > Open default window arrangement (needs the saved one)
+  * Appearance > General > Theme > Minimal
+  * Pointer > General > Three-finger tap emulates middle click; Focus follows mouse
+  * Advanced > Allow sessions to survive logging out and back in > ``No``
+
+* Open iTerm2, then click in menu bar > Make iTerm2 Default Term
+* After changing the profile in iTerm2: Settings > Profiles > Other Actions... > Save Profile as JSON, over
+  ``Imported.json``, and commit it (``--iterm2`` replaces the profile with the repo copy)
+* To copy all of iTerm2's settings to another Mac at once instead (private, never into this repo):
+  ``defaults export com.googlecode.iterm2 iterm2.plist``, and on the other Mac, with iTerm2 closed,
+  ``defaults import com.googlecode.iterm2 iterm2.plist``
 
 
 Appendix: Linux Mint
