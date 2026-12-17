@@ -126,11 +126,11 @@ Step   What                         What it does / asks
                                     account, auto login. All OSes: SSH client settings and permissions, shell
                                     history, credentials left in shell history or Claude Code's transcripts
                                     (masked). Changes nothing
-11     Claude's brain               creates ``~/projects/brain``, Claude's shared notes across projects (an Obsidian
-                                    vault: README, INDEX, folders, a git repo with a signed first commit); checks
-                                    Obsidian (macOS); personal machines: offers to create the **private** GitHub
-                                    repo ``brain`` and push, and checks that its remote stays private. See
-                                    `Brain (shared notes)`_
+11     Claude's brain               sets up ``~/projects/brain``, Claude's shared notes across projects (an Obsidian
+                                    vault). Personal machines: clones your **private** GitHub repo ``brain`` if it
+                                    exists; else creates the vault (README, INDEX, folders, a git repo with a signed
+                                    first commit) and offers to create that private repo and push. Checks Obsidian
+                                    (macOS) and that the remote stays private. See `Brain (shared notes)`_
 12     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
@@ -318,7 +318,8 @@ Approved folders
 Brain (shared notes)
 --------------------
 | ``~/projects/brain`` is an Obsidian vault of what Claude learns that helps across projects: ``me/``,
-  ``practices/``, ``tools/``, ``gotchas/``, ``projects/``. The guided setup (step 11) creates it.
+  ``practices/``, ``tools/``, ``gotchas/``, ``projects/``. The guided setup (step 11) creates it, or on another
+  personal machine clones it from GitHub.
 | Every session loads only its ``INDEX.md`` (one line per note, imported by ``~/.claude/CLAUDE.md``) and reads a
   note when its topic comes up. Rules that must always apply stay in ``CLAUDE.md``; facts about one project stay
   in that project's memory.

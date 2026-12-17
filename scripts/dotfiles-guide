@@ -747,13 +747,36 @@ EOF
       && ok "created $BRAIN_DIR (git repo, first commit signed by your git config)"
   fi
 }
+# The personal brain repo on GitHub, if this personal machine can clone it (gh logged in as the personal account,
+# repo exists). Work machines never get it: they keep their own vault. Read only, so --status may call it.
+brain_github_repo() {
+  [ "$(role)" = work ] && return 1
+  have gh || return 1
+  [ "$(gh api user --jq .login 2>/dev/null || true)" = "$PERSONAL_GH" ] || return 1
+  gh repo view "$PERSONAL_GH/brain" --json name &>/dev/null || return 1
+  echo "$PERSONAL_GH/brain"
+}
 step_brain() {
   step "11. Claude's brain (~/projects/brain, an Obsidian vault)"
   info "Notes Claude shares across projects. Claude reads them in every session and changes them only with your OK."
   if [ -f "$BRAIN_DIR/INDEX.md" ] && [ -d "$BRAIN_DIR/.git" ]; then ok "vault exists ($(brain_note_count) notes)"
   else
     todo "no vault yet (Claude sessions import its INDEX.md once it exists)"
-    offer "Claude brain" "Create it now?" && brain_create
+    local repo; repo="$(brain_github_repo || true)"
+    if [ -n "$repo" ]; then
+      # another personal machine already pushed one: clone it, never start a second, unrelated history
+      info "Your brain is already on GitHub (github.com/$repo): clone it to get the same notes here."
+      if offer "Claude brain" "Clone it into $BRAIN_DIR now?"; then
+        if gh repo clone "$repo" "$BRAIN_DIR"; then ok "cloned ($(brain_note_count) notes)"
+        else todo "gh repo clone failed"; LEFT+=("Claude brain"); fi
+      fi
+    else
+      if [ "$(role)" != work ]; then
+        info "No github.com/$PERSONAL_GH/brain found. If you have one, don't create a new vault: log gh in as"
+        info "$PERSONAL_GH (step 4, or gh auth switch --user $PERSONAL_GH), then re-run to clone it."
+      fi
+      offer "Claude brain" "Create a new vault now?" && brain_create
+    fi
   fi
   if [ $IS_MAC = 1 ]; then
     if [ -d /Applications/Obsidian.app ]; then ok "Obsidian installed"
