@@ -326,7 +326,7 @@ function install_macos_packages() {
     obsidian
     vlc gimp
     drawio
-    zoom
+    zoom slack
     postman cyberduck proxyman
     visual-studio-code
     devtoys utm
