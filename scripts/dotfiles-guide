@@ -851,7 +851,7 @@ subprocess.run(["defaults", "import", domain, "-"], input=plistlib.dumps(prefs),
 print(f"profile '{name}' installed as the default")
 PY
 }
-iterm_has_arrangement() { defaults read "$ITERM_DOMAIN" WindowArrangements &>/dev/null; }
+iterm_has_arrangement() { defaults read "$ITERM_DOMAIN" "Window Arrangements" &>/dev/null; }
 iterm_setting_ok() {  # iterm_setting_ok key type value
   local cur want="$3"
   cur="$(defaults read "$ITERM_DOMAIN" "$1" 2>/dev/null)" || return 1
