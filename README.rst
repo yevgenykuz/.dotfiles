@@ -388,12 +388,9 @@ Manual built-in apps configuration
 ----------------------------------
 Finder:
 
-* Settings > General > Set default directory to home directory
-* Settings > General > Use windows to open new folders
-* Settings > Sidebar > Edit sidebar items
-* Settings > Advanced > Show all filename extensions
-* View > Show Path Bar
-* Show hidden files, open terminal and: ``defaults write com.apple.finder AppleShowAllFiles -boolean true; killall Finder;``
+* ``install.sh`` sets these (``configure_macos_finder``): new windows open the home folder, folders open in windows
+  (not tabs), all filename extensions shown, Path Bar shown, hidden files shown
+* Settings > Sidebar > Edit sidebar items (by hand)
 
 Screenshot:
 

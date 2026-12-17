@@ -329,6 +329,7 @@ function install_macos_packages() {
     zoom slack
     postman cyberduck proxyman
     visual-studio-code
+    claude
     devtoys utm
   )
 
@@ -383,6 +384,31 @@ function install_macos_non_brew() {
   else
     echo "Docker Desktop already installed, skipping (updates in-app)"
   fi
+}
+
+# Finder settings from README.rst ("Appendix: MacOS"). Writes only the values that differ, and restarts Finder
+# only then. Sidebar items stay manual: they have no simple setting.
+function configure_macos_finder() {
+  echo "-----> Configure Finder (hidden files, extensions, path bar, new windows)"
+  local changed=0 line domain key type val want cur
+  local settings=(  # "domain key type value"
+    "com.apple.finder AppleShowAllFiles bool true"          # show hidden files
+    "NSGlobalDomain AppleShowAllExtensions bool true"       # show all filename extensions
+    "com.apple.finder ShowPathbar bool true"                # View > Show Path Bar
+    "com.apple.finder NewWindowTarget string PfHm"          # new windows open the home folder...
+    "com.apple.finder NewWindowTargetPath string file://$HOME/"
+    "com.apple.finder FinderSpawnTab bool false"            # ...and folders open in windows, not tabs
+  )
+  for line in "${settings[@]}"; do
+    read -r domain key type val <<< "$line"
+    want="$val"
+    [ "$type" = bool ] && { [ "$val" = true ] && want=1 || want=0; }
+    cur="$(defaults read "$domain" "$key" 2>/dev/null || true)"
+    [ "$cur" = "$want" ] && continue
+    defaults write "$domain" "$key" "-$type" "$val" && changed=1 || echo " Couldn't set Finder's $key"
+  done
+  if [ $changed = 1 ]; then killall Finder 2>/dev/null || true; echo "Finder settings updated"
+  else echo "Finder settings already set, skipping"; fi
 }
 
 # Remove unused packages:
@@ -616,6 +642,7 @@ if [[ "$(uname -s)" == *[Dd]arwin* ]] 2>/dev/null; then # Check if Darwin (MacOS
   echo "MacOS detected"
   install_macos_packages
   install_macos_non_brew
+  configure_macos_finder
   install_java
   beautify_shell
   create_links
