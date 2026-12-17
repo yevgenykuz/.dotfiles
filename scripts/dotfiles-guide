@@ -852,6 +852,24 @@ print(f"profile '{name}' installed as the default")
 PY
 }
 iterm_has_arrangement() { defaults read "$ITERM_DOMAIN" "Window Arrangements" &>/dev/null; }
+# Fonts: macOS loads fonts installed since the last login (install.sh's Nerd Font casks) only after a restart or
+# re-login. A profile set before that falls back to Menlo, and iTerm2 keeps Menlo in it. So the profile is only
+# installed once macOS can load its fonts, asked by name the way iTerm2 does (NSFont, through JavaScript for
+# Automation: built in, no app is scripted).
+iterm_profile_fonts() {  # the font names the tracked profile uses ("Name Size" values, without the size)
+  python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+fonts = [d.get("Normal Font")] + ([d.get("Non Ascii Font")] if d.get("Use Non-ASCII Font") else [])
+print("\n".join(f.rsplit(" ", 1)[0] for f in fonts if f))' "$ITERM_PROFILE"
+}
+font_available() {  # font_available <PostScript name>: can macOS load this font right now?
+  [ "$(osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSFont.fontWithNameSize('$1', 12).isNil() ? 'missing' : 'ok'" 2>/dev/null)" = ok ]
+}
+iterm_missing_fonts() {  # prints the profile's fonts that macOS can't load yet, space-separated
+  local f missing=()
+  while IFS= read -r f; do [ -n "$f" ] && ! font_available "$f" && missing+=("$f"); done < <(iterm_profile_fonts)
+  echo "${missing[*]:-}"
+}
 iterm_setting_ok() {  # iterm_setting_ok key type value
   local cur want="$3"
   cur="$(defaults read "$ITERM_DOMAIN" "$1" 2>/dev/null)" || return 1
@@ -865,8 +883,13 @@ step_iterm() {
     todo "iTerm2 not installed (install.sh installs it)"; LEFT+=("iTerm2"); return
   fi
   info "Profile from ~/.dotfiles/.local/iterm2-profiles/Imported.json, settings as in README.rst 'Appendix: MacOS'."
-  local open=0 line key type val msg
+  local open=0 line key type val msg missing
   if msg="$(iterm_profile check)"; then ok "$msg"; else todo "$msg"; open=1; fi
+  missing="$(iterm_missing_fonts)"
+  if [ -n "$missing" ]; then
+    todo "the profile's font isn't available to macOS yet: $missing"; open=1
+    info "Fonts installed since your last login load only after a restart (or log out and in)."
+  fi
   for line in "${ITERM_SETTINGS[@]}"; do
     read -r key type val <<< "$line"
     iterm_setting_ok "$key" "$type" "$val" || { todo "setting $key is not $val"; open=1; }
@@ -874,7 +897,8 @@ step_iterm() {
   iterm_has_arrangement || info "No saved window arrangement yet: Window > Save Window Arrangement."
   [ $open = 0 ] && { ok "general settings as in the README"; return; }
   LEFT+=("iTerm2 settings")
-  info "To apply them, quit iTerm2 (Cmd+Q) and run in Terminal.app: dotfiles-guide --iterm2"
+  if [ -n "$missing" ]; then info "Restart first, then quit iTerm2 (Cmd+Q) and run in Terminal.app: dotfiles-guide --iterm2"
+  else info "To apply them, quit iTerm2 (Cmd+Q) and run in Terminal.app: dotfiles-guide --iterm2"; fi
 }
 iterm_apply() {  # dotfiles-guide --iterm2
   [ $IS_MAC = 1 ] || { echo "iTerm2 settings: macOS only."; return 1; }
@@ -883,20 +907,29 @@ iterm_apply() {  # dotfiles-guide --iterm2
     todo "iTerm2 is running: it would overwrite these settings when it quits."
     info "Quit it (Cmd+Q), then run this again from Terminal.app: dotfiles-guide --iterm2"; return 1
   fi
-  info "Replaces your 'Imported' profile with the repo copy. To keep edits made in iTerm2, first save the"
-  info "profile over ~/.dotfiles/.local/iterm2-profiles/Imported.json (Profiles > Other Actions > Save Profile as JSON)."
-  ask "Apply the profile and settings now?" y || return 1
-  local msg line key type val rc=0
-  if msg="$(iterm_profile apply)"; then ok "$msg"; else todo "$msg"; rc=1; fi
+  local msg line key type val rc=0 settings_ok=1 missing
+  missing="$(iterm_missing_fonts)"
+  if [ -n "$missing" ]; then
+    todo "the profile's font isn't available to macOS yet: $missing"
+    info "Set now, the profile would fall back to Menlo and keep it. Fonts installed since your last login load"
+    info "only after a restart (or log out and in): do that, then run this again for the profile."
+    ask "Apply only the general settings now?" y || return 1
+    rc=1
+  else
+    info "Replaces your 'Imported' profile with the repo copy. To keep edits made in iTerm2, first save the"
+    info "profile over ~/.dotfiles/.local/iterm2-profiles/Imported.json (Profiles > Other Actions > Save Profile as JSON)."
+    ask "Apply the profile and settings now?" y || return 1
+    if msg="$(iterm_profile apply)"; then ok "$msg"; else todo "$msg"; rc=1; fi
+  fi
   for line in "${ITERM_SETTINGS[@]}"; do
     read -r key type val <<< "$line"
     if [ "$key" = OpenArrangementAtStartup ] && ! iterm_has_arrangement; then
       todo "$key not set: save a window arrangement first (Window > Save Window Arrangement), then run this again"
-      rc=1; continue
+      rc=1; settings_ok=0; continue
     fi
-    defaults write "$ITERM_DOMAIN" "$key" "-$type" "$val" || { todo "couldn't set $key"; rc=1; }
+    defaults write "$ITERM_DOMAIN" "$key" "-$type" "$val" || { todo "couldn't set $key"; rc=1; settings_ok=0; }
   done
-  [ $rc = 0 ] && ok "general settings applied"
+  [ $settings_ok = 1 ] && ok "general settings applied"
   info "Open iTerm2. By hand: iTerm2 menu > Make iTerm2 Default Term."
   return $rc
 }

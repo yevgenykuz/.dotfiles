@@ -135,7 +135,8 @@ Step   What                         What it does / asks
 12     iTerm2 (macOS)               checks that the tracked profile (``.local/iterm2-profiles/Imported.json``) is the
                                     default and the settings listed in `Appendix: MacOS`_ are set. iTerm2 writes its
                                     settings back when it quits, so they are applied only while it is closed: quit it
-                                    and run ``dotfiles-guide --iterm2`` from Terminal.app
+                                    and run ``dotfiles-guide --iterm2`` from Terminal.app. The profile is set only once
+                                    macOS can load its font (new fonts load after a restart), else it would keep Menlo
 13     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
@@ -396,7 +397,8 @@ Screenshot:
 
 * Change screenshot save location - open the app > Options > Select folder under ``Save to``
 
-iTerm2 (do these after running ``install.sh``):
+iTerm2 (do these after running ``install.sh`` **and restarting**: the Nerd Fonts it installs load only at the next
+login, and a profile set before that falls back to Menlo and keeps it):
 
 * Open iTerm2 once, then Window > Save Window Arrangement, and quit it (Cmd+Q)
 * In Terminal.app: ``dotfiles-guide --iterm2`` (guide step 12). It makes the tracked profile
@@ -412,9 +414,9 @@ iTerm2 (do these after running ``install.sh``):
 * Open iTerm2, then click in menu bar > Make iTerm2 Default Term
 * After changing the profile in iTerm2: Settings > Profiles > Other Actions... > Save Profile as JSON, over
   ``Imported.json``, and commit it (``--iterm2`` replaces the profile with the repo copy)
-* To copy all of iTerm2's settings to another Mac at once instead (private, never into this repo):
-  ``defaults export com.googlecode.iterm2 iterm2.plist``, and on the other Mac, with iTerm2 closed,
-  ``defaults import com.googlecode.iterm2 iterm2.plist``
+* To copy all of iTerm2's settings to another Mac at once instead (private, never into this repo, and not via an
+  iCloud-synced folder such as Desktop): ``defaults export com.googlecode.iterm2 iterm2.plist``, and on the other
+  Mac, after the restart and with iTerm2 closed, ``defaults import com.googlecode.iterm2 iterm2.plist``
 
 
 Appendix: Linux Mint
