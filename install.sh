@@ -322,15 +322,13 @@ function install_macos_packages() {
     font-sauce-code-pro-nerd-font font-jetbrains-mono-nerd-font
     keka kekaexternalhelper
     iterm2
-    macvim textmate syntax-highlight
+    macvim syntax-highlight
     obsidian
     vlc gimp
     drawio
     zoom
-    camunda-modeler
-    postman lens cyberduck proxyman
+    postman cyberduck proxyman
     visual-studio-code
-    intellij-idea pycharm goland webstorm
     devtoys utm
   )
 

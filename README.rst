@@ -414,7 +414,6 @@ Appendix: Linux Mint
 
 Install from official sites
 ---------------------------
-* IntelliJ
 * Slack
 
 Manual system settings configuration
