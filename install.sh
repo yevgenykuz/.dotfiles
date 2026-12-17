@@ -302,7 +302,7 @@ function install_macos_packages() {
     pandoc docutils
     make cmake
     swig scons icu4c krb5
-    ruby hugo sass/sass/sass
+    ruby hugo dart-sass  # dart-sass: the sass command newer Hugo versions need
     perl lua
     xclip coreutils
     ack gawk grep
@@ -336,12 +336,6 @@ function install_macos_packages() {
 
   brew update
   brew upgrade
-  # sass/sass/sass (Dart Sass, needed by newer Hugo versions) depends on the Dart SDK from dart-lang/dart.
-  # Homebrew refuses formulas from third-party taps until trusted: trust only these two, not the whole taps.
-  brew tap dart-lang/dart
-  brew tap sass/sass
-  brew trust --formula dart-lang/dart/dart
-  brew trust --formula sass/sass/sass
   brew install "${formulae[@]}" || (echo -e " Failed to install packages.\n\
 Run 'brew doctor' to check brew status.\n\
 Try to install failed packages manually.\n\
