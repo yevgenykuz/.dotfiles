@@ -27,6 +27,8 @@
 - Wrap-up: run /retro, save state (the repo's HANDOFF.md, else
   <project>/notes/handoff.md), commit, git verify-commit, report the hash.
 - Reports: a few lines, result first.
+- Context: when a task is done or context passes ~200k tokens, write the handoff and say so, so a fresh
+  session can take over. If a task truly needs more, stop, say why, and wait for my OK.
 
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
