@@ -343,7 +343,8 @@ Brain (shared notes)
 | Every session loads only its ``INDEX.md`` (one line per note, imported by ``~/.claude/CLAUDE.md``) and reads a
   note when its topic comes up. Rules that must always apply stay in ``CLAUDE.md``; facts about one project stay
   in that project's memory.
-| Claude shows you a note before writing it, and ``dir-guard.py`` asks you again for every write there.
+| Claude writes notes there without asking, from any session, and commits and pushes them with ``brain-sync``
+  (it checks the repo is private). Writes under its ``.git/`` or ``.obsidian/`` still ask you.
 | On a personal machine it is pushed to a **private** repo of the personal GitHub account (keep it private:
   ``public-repo-check`` only scans public repos). A work machine keeps its own vault, never pushed there.
 | Obsidian (``brew install --cask obsidian``, in ``install.sh`` on macOS): "Open folder as vault" > ``~/projects/brain``.

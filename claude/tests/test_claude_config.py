@@ -932,7 +932,7 @@ class ClaudeMd(unittest.TestCase):
         text = read(os.path.join(CLAUDE, "CLAUDE.md"))
         self.assertNotIn("notify.sh", text)
         self.assertIn("public-push-review", text)
-        self.assertLess(len(text.encode()), 8000)
+        self.assertLess(len(text.encode()), 10000)
         skill = read(os.path.join(CLAUDE, "skills", "public-push-review", "SKILL.md"))
         self.assertTrue(skill.startswith("---\nname: public-push-review\ndescription: "))
 

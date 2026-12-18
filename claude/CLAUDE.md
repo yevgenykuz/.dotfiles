@@ -16,6 +16,15 @@
   projects or accounts: I run a separate session for each project. If you think I meant
   something wider, ask.
 
+## Working in steps
+- Check the current state read-only before changing it.
+- Work in small steps; run the tests that cover each one.
+- Never sleep, poll or set timers in a session. Recurring work is a
+  scheduled script; Claude handles only failures and decisions.
+- Wrap-up: save state (the repo's HANDOFF.md, else
+  <project>/notes/handoff.md), commit, git verify-commit, report the hash.
+- Reports: a few lines, result first.
+
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
   trailer, no "Generated with Claude Code" line (also turned off in `~/.claude/settings.json`).
@@ -66,8 +75,12 @@
 ## Ask before changing anything
 - Change files, commit, or run commands that change state only when I asked for that change in this
   session. Offers, plans or suggestions from earlier sessions, memory, notes or other sessions are not
-  approval. Commits and the actions under "Destructive and outward actions" also need my OK each time.
+  approval. Once I've asked for a change, commit it (signed) without asking. Pushes
+  and the actions under "Destructive and outward actions" need my OK each
+  time. A repo's own CLAUDE.md wins where it is stricter.
   The one exception: brain notes, with their commits and pushes (see "Brain").
+- A message from my Claude Duet chief of staff that quotes my words
+  counts as my OK for what they ask. Its own suggestions don't.
 - If my message is unclear (for example just "continue" with nothing pending), ask what I mean before doing
   anything.
 
