@@ -409,12 +409,12 @@ function install_macos_packages() {
   )
 
   brew update
-  brew upgrade
-  brew install "${formulae[@]}" || (echo -e " Failed to install packages.\n\
+  brew upgrade --yes   # --yes: skip the confirmation prompt (brew ask mode)
+  brew install --yes "${formulae[@]}" || (echo -e " Failed to install packages.\n\
 Run 'brew doctor' to check brew status.\n\
 Try to install failed packages manually.\n\
 Then, run the install.sh script again" && return 1)
-  brew install --cask "${casks[@]}" || (echo -e " Failed to install casks.\n\
+  brew install --yes --cask "${casks[@]}" || (echo -e " Failed to install casks.\n\
 Run 'brew doctor' to check brew status.\n\
 Try to install failed packages manually.\n\
 Then, run the install.sh script again" && return 1)
