@@ -17,7 +17,8 @@ Categories (each command can match several; any "deny" wins):
   catastrophic DENY  dd to a device, mkfs, disk partitioning/erasing, rm -rf of / ~ $HOME,
                      git push --force to main/master
   privilege    ask   sudo/su, cron, launchctl, systemctl, defaults write, git config --global/--system writes,
-                     macOS security switches (spctl, csrutil, nvram, tccutil, trusted certs)
+                     macOS security switches (spctl, csrutil, nvram, tccutil, trusted certs, pmset changes;
+                     `pmset -g ...` only reads and passes)
   infra        ask   changing kubectl/helm/terraform/aws/gcloud/az/docker resources
   github       ask   actions others see: PRs, issues, releases, repo settings, secrets, workflows, gh api writes
   exfil        ask   data leaving the machine: curl/wget sending data, scp/sftp/rsync to a host, ssh, nc/socat,
@@ -31,7 +32,8 @@ message, a grep pattern, a here-doc body fed to cat) counts as data. Text that i
 one: sh/bash/zsh -c '...', eval, watch, tmux (send-keys, new-window, ...), screen, script -c, flock -c,
 parallel, ssh, a here-doc or here-string fed to a shell, $(...), `...`, <(...); code given to
 python/node/perl/ruby (-c/-e or a here-doc) is checked as raw text. Code that can start a process (os.system,
-subprocess, exec, spawn, child_process, backticks, getattr/eval...), or whose command pipes into a shell, gets every
+subprocess, exec, spawn, child_process, getattr/eval..., and backticks or %x except in python/node/deno/lua/R/
+osascript, where they are text such as Markdown in a string), or whose command pipes into a shell, gets every
 rule; other code only the secret-file rule, and there a name counts only quoted or after a / (open(".env") asks;
 m.key, or "pip install" in a string written to a README, passes). A quoted path with spaces ("~/my dir/.env")
 is still checked as a path. Within that, matching is a best-effort pattern check (also after sudo, cd x &&, or a
@@ -313,7 +315,8 @@ add("ask", P, "defaults write", B + r"defaults\s+(?:-currentHost\s+)?(?:write|de
 add("ask", P, "git config --global", B + GIT + r"config\s+--(?:global|system)\b(?!" + SEG
     + r"\s(?:--get\w*|--get-regexp|--list|-l|--show-origin)\b)")
 add("ask", P, "macOS security setting", B + r"(?:spctl\s+--master-disable|csrutil\s+disable|nvram\b|tccutil\s+reset"
-    r"|security\s+(?:add-trusted-cert|delete-\w+|set-\w+)|pmset\b|chsh\b|dscl\s+\S+\s+-(?:create|delete|passwd|append))")
+    r"|security\s+(?:add-trusted-cert|delete-\w+|set-\w+)|pmset\b(?!\s+-g\w*(?:\s+\w+)?" + REDIRS + r"(?=\s*(?:$|[;&|)])))"
+    r"|chsh\b|dscl\s+\S+\s+-(?:create|delete|passwd|append))")
 
 # ------------------------------------------------------------------------------------------------ infra
 N = "infra"
@@ -405,7 +408,13 @@ TEXT = "_TEXT_"                                         # stands in for a quoted
 
 
 class Code(str):
-    """A view that is interpreter code (python -c, a here-doc fed to node, ...), not a shell command."""
+    """A view that is interpreter code (python -c, a here-doc fed to node, ...), not a shell command. lang is the
+    interpreter's name (python3, node, ...), or "" if unknown."""
+
+    def __new__(cls, text, lang=""):
+        self = super().__new__(cls, text)
+        self.lang = lang
+        return self
 
 
 # Code that can start a process (os.system, subprocess, exec*, spawn*, child_process, backticks, qx, ...) may hold
@@ -413,13 +422,23 @@ class Code(str):
 # like a shell command, not with the looser code-only rules.
 SPAWNS = re.compile(r"\b(?:system|popen|subprocess|spawn\w*|exec\w*|child_process|shell_exec|passthru|proc_open|qx"
                     r"|pty|commands|sh|plumbum|sarge|invoke|fabric|do\s+shell\s+script"
-                    r"|getattr|__import__|importlib|eval|compile|globals|require)\b|`|%x", re.I)
+                    r"|getattr|__import__|importlib|eval|compile|globals|require)\b", re.I)
+# Backticks (and Ruby's %x) run a command only in Perl, Ruby and PHP; in Python, JavaScript (template strings),
+# Lua, R and AppleScript they are text, such as Markdown/RST code in a string. Unknown language: they count.
+BACKTICK_SPAWNS = re.compile(r"`|%x")
+BACKTICK_TEXT = re.compile(r"(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|lua|osascript|Rscript)")
 # Output piped into a shell runs as commands: then code in the same command line is checked like a shell command.
 TO_SHELL = re.compile(r"\|&?\s*(?:sudo\s+)?(?:[\w./-]*/)?(?:sh|bash|zsh|dash|ksh|fish|xargs|source|\.)(?=\s|$)")
 
 
+def spawns(code):
+    """Can this interpreter code start a process?"""
+    return bool(SPAWNS.search(code) or (not BACKTICK_TEXT.fullmatch(getattr(code, "lang", ""))
+                                        and BACKTICK_SPAWNS.search(code)))
+
+
 def is_code(view, to_shell=False):
-    return isinstance(view, Code) and not to_shell and not SPAWNS.search(view)
+    return isinstance(view, Code) and not to_shell and not spawns(view)
 
 
 class ParseError(Exception):
@@ -626,16 +645,18 @@ class Parser:
         body = "\n".join(lines)
         if "shell" in kinds:
             self.sub(body)
-        elif "code" in kinds:
-            self.views.append(Code(body))
+        elif any(k and k.startswith("code") for k in kinds):
+            lang = next(k for k in kinds if k and k.startswith("code"))[len("code:"):]
+            self.views.append(Code(body, lang))
         elif not quoted:  # an unquoted here-doc still runs its $(...) and `...`
             p = Parser(body, self.depth + 1)
             p.read_dq(None)
             self.views.extend(p.views)
 
     def finish(self, words):
-        """-> (view of one simple command, "shell" / "code" / None: whether it runs a shell or an interpreter)."""
-        kind, shell, code, runs_args, parts = None, False, False, False, []
+        """-> (view of one simple command, "shell" / "code:<interpreter>" / None: whether it runs a shell or an
+        interpreter)."""
+        kind, shell, code, lang, runs_args, parts = None, False, False, "", False, []
         for k, (value, texty, tag) in enumerate(words):
             prev = words[k - 1][0] if k else ""
             if (shell and SHELL_OPT.fullmatch(prev)) or (shell and tag == "herestring"):
@@ -643,11 +664,12 @@ class Parser:
             elif runs_args and texty:  # typed keys end lines with a literal \n, \r or ^M: treat them as newlines
                 self.sub(re.sub(r"\\[nr]|\^M", "\n", value))
             elif (code and CODE_OPT.fullmatch(prev)) or (code and tag == "herestring"):
-                self.views.append(Code(value))
+                self.views.append(Code(value, lang))
             if SHELL_RX.fullmatch(value):
                 shell, kind = True, kind or "shell"
             elif CODE_RX.fullmatch(value):
-                code, kind = True, kind or "code"
+                lang = re.sub(r".*/", "", value)
+                code, kind = True, kind or "code:" + lang
             runs_args |= (re.sub(r".*/", "", value) in RUNS_ARGS
                           and all(RUNNER_PREFIX.fullmatch(p) for p in parts))
             if not texty:
@@ -672,7 +694,7 @@ def check(cmd):
     texts = views(cmd)
     to_shell = any(TO_SHELL.search(t) for t in texts if not isinstance(t, Code))
     # an argument list (subprocess.run(['pip', 'install', 'x'])) read as the command line it runs
-    texts += [Code(re.sub(r"['\"]\s*,\s*['\"]", " ", t)) for t in texts if isinstance(t, Code) and SPAWNS.search(t)]
+    texts += [Code(re.sub(r"['\"]\s*,\s*['\"]", " ", t), t.lang) for t in texts if isinstance(t, Code) and spawns(t)]
     for dec, cat, label, rx, where, unless in RULES:
         if (cat, label) in hits:
             continue
