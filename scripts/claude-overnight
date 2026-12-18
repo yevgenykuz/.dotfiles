@@ -16,10 +16,13 @@ Queue file, one job per line (# starts a comment line):
 Each job:
   - repo must be a git repo in ~/.claude/approved-dirs (dir-guard would block Claude anywhere else);
   - claude -w overnight-<date>-<n>-<words>: Claude Code makes a git worktree on a new branch under
-    <repo>/.claude/worktrees/, so your checkout and any open session in it are not touched; the worktree is removed
-    afterwards unless it holds uncommitted work (the branch stays);
+    <repo>/.claude/worktrees/ (it starts from the pushed default branch, origin's HEAD, not local commits), so your
+    checkout and any open session in it are not touched; the worktree is removed afterwards unless it holds
+    uncommitted work (the branch stays);
   - claude -p in that worktree with your normal settings and hooks (dir-guard, risk-guard, sandbox), the repo's
-    CLAUDE.md and its Permissions block, edits accepted, nothing else pre-approved, the token cap and a time limit;
+    CLAUDE.md and its Permissions block, in auto mode: the auto-mode check approves what fits the task and those
+    rules, and anything that would need a person (a risk-guard ask, a permission prompt) is refused, never waited
+    for; the commands refused are listed in the report. Then the token cap and a time limit;
   - no pushes, ever: git push and gh are disallowed tools, and Claude's git runs with every push URL rewritten to
     an invalid one (pushInsteadOf), so a push fails even if a rule misses it. This script never pushes;
   - result (branch, summary, PASS/FAIL, tokens, commits) to Slack and to ~/Library/Logs/claude-overnight.log; the
@@ -120,7 +123,7 @@ def run_claude(repo, name, task, cap, stream_path):
     env.pop("CLAUDE_PROJECT_DIR", None)
     # -w: Claude Code makes the worktree and branch itself, so its sandbox lets git write that worktree's git dir
     cmd = [CLAUDE, "-p", task, "-w", name, "--output-format", "stream-json", "--verbose",
-           "--permission-mode", "acceptEdits", "--append-system-prompt", RULES,
+           "--permission-mode", "auto", "--append-system-prompt", RULES,
            "--disallowedTools", "Bash(git push:*)", "Bash(git push *)", "Bash(gh:*)", "Bash(gh *)"]
     proc = subprocess.Popen(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
@@ -208,14 +211,32 @@ def run_job(n, repo, cap_text, task, stamp):
             where = f"uncommitted work kept in {worktree}"
             why = why or "work left uncommitted"
         else:
-            git(repo, "worktree", "remove", "--force", worktree, check=False)
+            # twice --force: Claude Code locks the worktrees it makes
+            git(repo, "worktree", "remove", "--force", "--force", worktree, check=False)
             where = "worktree removed"
     else:
         branch, commits, where = "no branch", 0, "no worktree"
     passed = not why and status[-1:] == ["PASS"]
     report = (f"[{label}] {'PASS' if passed else 'FAIL'} {branch}: {summary or 'no summary'}"
               f" ({tokens / 1000:,.0f}k tokens, {commits} commits; {why + '; ' if why else ''}{where})")
+    refused = denials((result or {}).get("permission_denials"))
+    if refused:
+        report += "\nRefused: " + refused
     return passed, report
+
+
+def denials(items):
+    """The tool calls the run was refused, shortest form: the command for Bash, else the tool name."""
+    if not isinstance(items, list) or not items:
+        return ""
+    names = []
+    for d in items:
+        d = d if isinstance(d, dict) else {}
+        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        text = inp.get("command") or inp.get("file_path") or ""
+        names.append(f"{d.get('tool_name') or '?'}({str(text).splitlines()[0][:80] if text else ''})")
+    shown = "; ".join(dict.fromkeys(names[:5]))
+    return shown + (f"; and {len(items) - 5} more" if len(items) > 5 else "")
 
 
 def log(line):

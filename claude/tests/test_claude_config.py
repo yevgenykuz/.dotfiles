@@ -1420,6 +1420,7 @@ open(os.environ["FAKE_ARGS"], "w").write(json.dumps(args))
 name = args[args.index("-w") + 1]
 wt = os.path.join(".claude", "worktrees", name)
 subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-" + name, wt], check=True)
+subprocess.run(["git", "worktree", "lock", wt], check=True)   # Claude Code locks the worktrees it makes
 os.chdir(wt)
 mode = os.environ.get("FAKE_MODE", "ok")
 def say(mid, tokens):
@@ -1437,7 +1438,9 @@ if mode == "big":
     time.sleep(30)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": "Done.\nSTATUS: %s\nSUMMARY: Added work.txt" % ("FAIL" if mode == "fail" else "PASS"),
-                  "usage": {"input_tokens": 1500, "output_tokens": 500}}), flush=True)
+                  "usage": {"input_tokens": 1500, "output_tokens": 500},
+                  "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "pytest -q\nmore"}}]
+                  if mode == "fail" else []}), flush=True)
 '''
 
 
@@ -1497,9 +1500,11 @@ class ClaudeOvernight(unittest.TestCase):
         self.assertEqual(read(self.queue), "# keep me\n")  # taken off the queue
         args = json.loads(read(os.path.join(self.home, "args.json")))
         self.assertEqual(args[:2], ["-p", "Add the work file"])
-        for flag in ("--permission-mode", "acceptEdits", "Bash(git push *)", "Bash(gh *)", "--append-system-prompt"):
+        self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
+        for flag in ("Bash(git push *)", "Bash(gh *)", "--append-system-prompt"):
             self.assertIn(flag, args)
         self.assertNotIn("bypassPermissions", args)
+        self.assertNotIn("Refused:", text)
         push = read(os.path.join(self.home, "push.txt"))
         self.assertNotEqual(push.split()[0], "0", push)  # the push to a local path failed
         heads = subprocess.run(["git", "-C", self.remote, "branch", "--list"], capture_output=True, text=True)
@@ -1538,6 +1543,15 @@ class ClaudeOvernight(unittest.TestCase):
             f.write("import sys\nsys.exit(1)\n")
         self.run_queue(f"{self.repo} 1M Task\n")
         self.assertIn("is not in ~/.claude/approved-dirs", self.notified())
+
+    def test_refused_commands_reported(self):
+        r = self.run_queue(f"{self.repo} 1M Run the tests\n", "fail")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notified()
+        self.assertIn("[app] FAIL", text)
+        self.assertIn("worktree removed)\nRefused: Bash(pytest -q)", text)  # locked by Claude Code, still removed
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude", "worktrees",
+                                                     "overnight-" + text.split("overnight-")[1].split(":")[0])))
 
     def test_list(self):
         r = self.run_queue(f"{self.repo} 1M Task one\n", "ok", "--list")
