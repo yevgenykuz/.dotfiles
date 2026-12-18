@@ -449,7 +449,7 @@ class HooksCompile(unittest.TestCase):
         # a SyntaxWarning (an invalid escape like "\ " in a docstring) prints on every hook call, and a future
         # Python makes it an error: then the hook can't start, and dir-guard (fail closed) blocks every tool call
         import warnings
-        for path in (RISK_GUARD, DIR_GUARD):
+        for path in (RISK_GUARD, DIR_GUARD, os.path.join(CLAUDE, "hooks", "session-start.py")):
             with self.subTest(path=path), warnings.catch_warnings():
                 warnings.simplefilter("error")
                 compile(read(path), path, "exec")
@@ -874,6 +874,72 @@ class Notify(unittest.TestCase):
         self.assertFalse(os.path.exists(self.log + ".args"))
 
 
+class SessionStart(unittest.TestCase):
+    """claude/hooks/session-start.py against a throwaway git repo and a fake $HOME."""
+    HOOK = os.path.join(CLAUDE, "hooks", "session-start.py")
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.repo = os.path.join(self.home, "work", "proj")
+        os.makedirs(self.repo)
+        g = lambda *a: subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c",
+                                       "user.email=t@example.com", "-C", self.repo, *a], capture_output=True, check=True)
+        g("init", "-q", "-b", "main")
+        for i in range(4):
+            with open(os.path.join(self.repo, "f.txt"), "w") as f:
+                f.write(str(i))
+            g("add", "f.txt")
+            g("commit", "-q", "-m", f"Commit {i}")
+        self.g = g
+
+    def hook(self, payload):
+        env = dict(os.environ, HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull)
+        stdin = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run([sys.executable, self.HOOK], input=stdin, capture_output=True, text=True, env=env)
+
+    def test_clean_repo(self):
+        r = self.hook({"cwd": self.repo})
+        self.assertEqual(r.returncode, 0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], "Session start: proj on main")
+        self.assertIn("git status: clean", lines)
+        self.assertIn("Commit 3", r.stdout)
+        self.assertIn("Commit 1", r.stdout)
+        self.assertNotIn("Commit 0", r.stdout)
+
+    def test_status_capped_and_repo_handoff(self):
+        for i in range(20):
+            open(os.path.join(self.repo, f"new{i:02}.txt"), "w").close()
+        with open(os.path.join(self.repo, "HANDOFF.md"), "w") as f:
+            f.write("".join(f"line {i}\n" for i in range(30)))
+        r = self.hook({"cwd": os.path.join(self.repo)})
+        self.assertIn("git status (21 changed):", r.stdout)
+        self.assertIn("... 6 more", r.stdout)
+        self.assertIn("line 19", r.stdout)
+        self.assertNotIn("line 20", r.stdout)
+
+    def test_notes_handoff_from_nested_transcript(self):
+        store = os.path.join(self.home, ".claude", "projects", "-x-proj")
+        os.makedirs(os.path.join(store, "notes"))
+        os.makedirs(os.path.join(store, "sess", "remote-control"))
+        with open(os.path.join(store, "notes", "handoff.md"), "w") as f:
+            f.write("# Handoff from notes\n")
+        transcript = os.path.join(store, "sess", "remote-control", "t.jsonl")
+        r = self.hook({"cwd": self.repo, "transcript_path": transcript})
+        self.assertIn("# Handoff from notes", r.stdout)
+
+    def test_silent_and_safe(self):
+        outside = os.path.join(self.home, "not-a-repo")
+        os.makedirs(outside)
+        for payload in ({"cwd": outside}, "not json", "", "[1, 2]"):
+            r = self.hook(payload if payload != "[1, 2]" else payload)
+            self.assertEqual(r.returncode, 0)
+            if payload == {"cwd": outside}:
+                self.assertEqual(r.stdout, "")
+        self.assertEqual(r.stderr, "")
+
+
 class UsageReport(unittest.TestCase):
     """scripts/claude-usage-report against a fake $HOME with made-up session logs, retros and notify.sh."""
     SCRIPT = os.path.join(REPO, "scripts", "claude-usage-report")
@@ -1062,6 +1128,10 @@ class Install(unittest.TestCase):
         self.assertTrue(settings["sandbox"]["enabled"])
         self.assertNotIn("_comment", settings["sandbox"])
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "retro", "SKILL.md")))
+        self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "my-writing", "SKILL.md")))
+        self.assertTrue(os.access(os.path.join(home, ".claude", "hooks", "session-start.py"), os.X_OK))
+        self.assertEqual(sorted(h["matcher"] for h in settings["hooks"]["SessionStart"]),
+                         ["clear", "compact", "startup"])
         plist = os.path.join(home, "Library", "LaunchAgents", "local.dotfiles.claude-usage-report.plist")
         if sys.platform == "darwin":
             text = read(plist)
@@ -1085,6 +1155,9 @@ class ClaudeMd(unittest.TestCase):
         self.assertTrue(skill.startswith("---\nname: public-push-review\ndescription: "))
         retro = read(os.path.join(CLAUDE, "skills", "retro", "SKILL.md"))
         self.assertTrue(retro.startswith("---\nname: retro\ndescription: "))
+        writing = read(os.path.join(CLAUDE, "skills", "my-writing", "SKILL.md"))
+        self.assertTrue(writing.startswith("---\nname: my-writing\ndescription: "))
+        self.assertIn("me/writing-style.md", writing)
         self.assertIn("/retro", text)
 
 

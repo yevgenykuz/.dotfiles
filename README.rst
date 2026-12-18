@@ -226,12 +226,16 @@ Files
   imports ``~/.claude/machine.md`` and the brain's ``~/projects/brain/INDEX.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
+* ``~/.claude/hooks/session-start.py`` - **copied**: a ``SessionStart`` hook that prints a short orientation (repo,
+  branch, ``git status`` capped at 15 lines, last 3 commits, the first 20 lines of ``HANDOFF.md`` or the project's
+  ``notes/handoff.md``); silent outside git repos, never fails the session
 * ``~/.claude/hooks/dir-guard.py`` and ``risk-guard.py`` - **copied**: the folder guard and the risky-command guard
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack (run by ``Notification`` hooks)
 * ``~/.claude/skills/<name>/SKILL.md`` - **symlink** (in a real folder): skills from ``claude/skills/``, loaded
   only when needed - ``public-push-review`` (the review before pushing to a public repo) and ``retro`` (three lines
-  on what went wrong in a session, appended to the brain's ``retros/YYYY-MM.md`` at wrap-up)
+  on what went wrong in a session, appended to the brain's ``retros/YYYY-MM.md`` at wrap-up) and ``my-writing``
+  (edits text you'll publish to your rules in the brain's ``me/writing-style.md`` and strips common AI tells)
 * ``~/Library/LaunchAgents/local.dotfiles.claude-usage-report.plist`` - **generated, macOS**: runs
   ``claude-usage-report`` on Mondays at 09:00 - tokens per project over the last 7 days from the local session logs,
   plus the week's retros, posted to Slack through ``notify.sh`` (no Claude tokens; ``--dry-run`` prints it instead).
