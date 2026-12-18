@@ -206,6 +206,64 @@ RISK_CASES = [
     (ASK, "node -e 'require(\"child_process\").execSync(`defaults write x y`)'"),
     (ASK, "python3 -c 'print(\"`defaults write x y`\")' | sh"),
     (ASK, "python3 -c 'open(\".env\").read()  # ``x``'"),     # secret files still count in code
+    # privilege: only a program at a command position counts, not the word in text a command writes
+    (PASS, "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('docs/RUNNER_SETUP.md')\nt = p.read_text()\n"
+           "t += '''\n## Restart on boot\nRun these commands: `crontab -e` and add a line, or use launchctl "
+           "bootstrap and sudo if the system needs it.\n'''\np.write_text(t)\nEOF"),
+    (PASS, "python3 -c 'open(\"d.md\", \"a\").write(\"use sudo crontab -e on the system\")'"),
+    (PASS, "echo crontab"),
+    (PASS, "grep -n crontab README.md"),
+    (PASS, "rg -n 'launchctl|sudo' docs"),
+    (PASS, "echo 'see crontab -e' >> d.md"),
+    (PASS, "printf '%s\\n' sudo launchctl bootstrap > d.md"),
+    (PASS, "cat > d.md <<'EOF'\nsudo crontab -e; launchctl bootstrap gui/501 x\nEOF"),
+    (ASK, "crontab -e"),
+    (ASK, "sudo ls"),
+    (ASK, "launchctl bootstrap gui/501 x.plist"),
+    (ASK, 'echo "* * * * * x" | crontab -'),
+    (ASK, "ls; crontab -e"),
+    (ASK, "ls && crontab -e"),
+    (ASK, "ls || sudo x"),
+    (ASK, "ls&&sudo x"),
+    (ASK, "ls & crontab -e"),
+    (ASK, "ls |& sudo tee x"),
+    (ASK, "cd x\nsudo y"),
+    (ASK, "x=$(crontab -e)"),
+    (ASK, "echo `crontab -e`"),
+    (ASK, 'echo "$(sudo id)"'),
+    (ASK, "cat <(crontab -e)"),
+    (ASK, "/usr/bin/crontab -e"),
+    (ASK, "\\crontab -e"),
+    (ASK, '"crontab" -e'),
+    (ASK, "FOO=1 crontab -e"),
+    (ASK, "env FOO=1 crontab -e"),
+    (ASK, "nice -n 5 crontab -e"),
+    (ASK, "timeout 5 launchctl bootstrap x"),
+    (ASK, "nohup launchctl kickstart -k x &"),
+    (ASK, "xargs crontab < f"),
+    (ASK, "find . -exec crontab {} \\;"),
+    (ASK, "busybox crontab -e"),
+    (ASK, "2>/dev/null crontab -e"),
+    (ASK, "if true; then crontab -e; fi"),
+    (ASK, "for i in 1; do sudo x; done"),
+    (ASK, "{ crontab -e; }"),
+    (ASK, "(crontab -e)"),
+    (ASK, "! crontab -e"),
+    (ASK, "c=crontab; $c -e"),                                  # program from a variable: matched loosely
+    (ASK, "$(which crontab) -e"),
+    (ASK, "`echo crontab` -e"),
+    (ASK, 'echo "sudo x" | sh'),                                # text piped into a shell runs
+    (ASK, "python3 - <<'EOF' | sh\nprint('crontab -e')\nEOF"),
+    (ASK, 'eval "crontab -e"'),
+    (ASK, "eval crontab -e"),
+    (ASK, "watch crontab -e"),
+    (ASK, "python3 - <<EOF\nprint('`crontab -e`')\nEOF"),     # unquoted here-doc: the shell runs `...` and $(...)
+    (ASK, "python3 - <<EOF\nprint('$(sudo id)')\nEOF"),
+    (ASK, "python3 -c 'import os; os.system(\"crontab -e\")'"),
+    (ASK, "python3 -c 'import os; os.__dict__[\"system\"](\"crontab -e\")'"),
+    (ASK, "python3 -c 'import os; vars(os)[\" system\".strip()](\"crontab -e\")'"),
+    (ASK, "python3 -c 'import os; f\"{os.system(\\\"sudo x\\\")}\"'"),
+    (ASK, 'echo "unclosed; sudo x'),                            # can't parse: raw text, matched loosely
     # pmset: reading settings (-g ...) passes, changing them asks
     (PASS, "pmset -g"),
     (PASS, "pmset -g custom 2>/dev/null | head -40"),
@@ -389,6 +447,16 @@ class RiskGuard(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 got, hits = rg.check(cmd)
                 self.assertEqual(got, want, f"{cmd!r}: views {rg.views(cmd)}, hits {hits}")
+
+    def test_long_commands_fast(self):
+        # the hook runs on every Bash call: no pattern may backtrack badly on long command lines
+        import time
+        for cmd in ("find " + "a " * 3000 + "x", "env " * 2000 + "ls", "FOO=1 " * 2000 + "ls",
+                    "2 > x " * 1000 + "ls", "find -exec " * 1000 + "y", "ls; " * 3000 + "crontab -e"):
+            with self.subTest(cmd=cmd[:30]):
+                start = time.monotonic()
+                rg.check(cmd)
+                self.assertLess(time.monotonic() - start, 2.0)
 
     def test_hook_mode(self):
         def run(cmd):

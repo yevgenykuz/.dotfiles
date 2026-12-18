@@ -36,8 +36,14 @@ subprocess, exec, spawn, child_process, getattr/eval..., and backticks or %x exc
 osascript, where they are text such as Markdown in a string), or whose command pipes into a shell, gets every
 rule; other code only the secret-file rule, and there a name counts only quoted or after a / (open(".env") asks;
 m.key, or "pip install" in a string written to a README, passes). A quoted path with spaces ("~/my dir/.env")
-is still checked as a path. Within that, matching is a best-effort pattern check (also after sudo, cd x &&, or a
-path in front), so a false match only costs a prompt. "deny" patterns only match at a command position. Fails
+is still checked as a path. Python code is judged on its code alone: comments and text strings (ones holding
+whitespace, not f-strings) can't make it look like code that starts a process. An unquoted here-doc fed to an
+interpreter still has its $(...) and `...` run by the shell, so those are checked as commands. Privilege rules
+match only a program at a command position (after ; && | ( $(...) and the like, keywords, VAR=value, redirects,
+or a runner such as env/nice/xargs/find -exec), so `grep crontab` passes; they match anywhere when the parse
+can't say what runs (a parse error, code that starts a process, a $variable as the program, text piped into a
+shell). Within that, matching is a best-effort pattern check (also after sudo, cd x &&, or a path in front), so
+a false match only costs a prompt. "deny" patterns only match at a command position. Fails
 safe: a command that can't be parsed (e.g. an unclosed quote) is checked as raw text, and an internal error asks.
 Tests: python3 ~/.dotfiles/claude/tests/test_claude_config.py
 
@@ -66,8 +72,9 @@ GIT = r"git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+"
 RULES = []
 
 
-def add(decision, cat, label, rx, where="shell", unless=None):
-    RULES.append((decision, cat, label, re.compile(rx), where, unless))
+def add(decision, cat, label, rx, where="shell", unless=None, loose=None):
+    """loose: a looser regex used instead of rx on views whose parse can't be trusted (see match)."""
+    RULES.append((decision, cat, label, re.compile(rx), where, unless, re.compile(loose) if loose else None))
 
 
 def prog(cat, names, subs=None, label=None, decision="ask"):
@@ -306,17 +313,28 @@ add("deny", X, "force-push to main/master", C + GIT + r"push(?=" + SEG + r"(?:\s
 
 # ------------------------------------------------------------------------------------------- privilege
 P = "privilege"
-add("ask", P, "sudo/su", B + r"(?:sudo|su|doas|pkexec)(?=\s|$)")
-add("ask", P, "crontab", B + r"crontab(?!\s+-l\b)(?=\s|$)")
-add("ask", P, "launchctl", B + r"launchctl\s+(?:load|unload|bootstrap|bootout|enable|disable|submit|kickstart|remove)")
-add("ask", P, "systemctl", B + r"systemctl(?:\s+--\S+)*\s+(?:enable|disable|start|stop|restart|reload|mask|unmask"
-    r"|daemon-reload|edit|set-property|link|preset)")
-add("ask", P, "defaults write", B + r"defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)")
-add("ask", P, "git config --global", B + GIT + r"config\s+--(?:global|system)\b(?!" + SEG
-    + r"\s(?:--get\w*|--get-regexp|--list|-l|--show-origin)\b)")
-add("ask", P, "macOS security setting", B + r"(?:spctl\s+--master-disable|csrutil\s+disable|nvram\b|tccutil\s+reset"
-    r"|security\s+(?:add-trusted-cert|delete-\w+|set-\w+)|pmset\b(?!\s+-g\w*(?:\s+\w+)?" + REDIRS + r"(?=\s*(?:$|[;&|)])))"
-    r"|chsh\b|dscl\s+\S+\s+-(?:create|delete|passwd|append))")
+# Privilege rules match only a program at a command position of a parsed shell view (see cmd_positions), so
+# `grep crontab x` or `echo run sudo` passes. Where the parse can't say what runs (raw text after a parse error,
+# code that can start a process, a command line whose program is a $variable, text piped into a shell), the
+# loose form matches the name anywhere, as the other rules do.
+LOOSE = r"(?:^|(?<=[\s;&|(`'\"$=]))(?:[\w./~-]*/)?"  # B, and after = (c=crontab; $c -e)
+
+
+def priv(label, body):
+    add("ask", P, label, r"(?:[\w./~-]*/)?" + body, loose=LOOSE + body)
+
+
+priv("sudo/su", r"(?:sudo|su|doas|pkexec)(?=\s|$)")
+priv("crontab", r"crontab(?!\s+-l\b)(?=\s|$)")
+priv("launchctl", r"launchctl\s+(?:load|unload|bootstrap|bootout|enable|disable|submit|kickstart|remove)")
+priv("systemctl", r"systemctl(?:\s+--\S+)*\s+(?:enable|disable|start|stop|restart|reload|mask|unmask"
+     r"|daemon-reload|edit|set-property|link|preset)")
+priv("defaults write", r"defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)")
+priv("git config --global", GIT + r"config\s+--(?:global|system)\b(?!" + SEG
+     + r"\s(?:--get\w*|--get-regexp|--list|-l|--show-origin)\b)")
+priv("macOS security setting", r"(?:spctl\s+--master-disable|csrutil\s+disable|nvram\b|tccutil\s+reset"
+     r"|security\s+(?:add-trusted-cert|delete-\w+|set-\w+)|pmset\b(?!\s+-g\w*(?:\s+\w+)?" + REDIRS
+     + r"(?=\s*(?:$|[;&|)])))|chsh\b|dscl\s+\S+\s+-(?:create|delete|passwd|append))")
 
 # ------------------------------------------------------------------------------------------------ infra
 N = "infra"
@@ -405,6 +423,55 @@ TEXTY = re.compile(r"[\s;&|()<>`]")                     # a quoted part holding 
 PATHLIKE = re.compile(r"(?:/|~/|\./|\.\./|\$HOME\b|\$\{HOME\})[^\n]*")
 OPERATOR = re.compile(r";;|;|&&|\|\||\|&|\||&>>|&>|&|>>|>&|>\||>|<&|<>|<")
 TEXT = "_TEXT_"                                         # stands in for a quoted text argument in a view
+DYNAMIC = re.compile(r"(?:^|[;&|()])\s*(?:\w+=\S*\s+)*\$")  # a program given by a $variable or $(...)
+
+
+# Words in front of a program that run the rest of their simple command as a command (sudo, env, nice, xargs,
+# find -exec, timeout 5, ...), or whose output may run as one (which crontab in $(...)): every later word of that
+# simple command counts as a command position. Shell keywords and VAR=value only come before the program.
+PRIV_RUNNERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "renice",
+                "timeout", "gtimeout", "caffeinate", "xargs", "find", "stdbuf", "watch", "eval", "parallel",
+                "chronic", "unbuffer", "script", "flock", "setsid", "chroot", "runuser", "su", "strace", "dtruss",
+                "busybox", "toybox", "arch", "xcrun", "which", "whence", "type", "whereis", "realpath", "readlink"}
+SHELL_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "time"}
+SEPARATOR = re.compile(r"[;&|()]+")
+REDIRECT_OP = re.compile(r"\d*(?:&>>?|>&|>>?\|?|<&|<>|<)")
+
+
+def cmd_positions(view):
+    """Offsets in a parsed shell view where a program may start: the first word of each simple command after
+    keywords, VAR=value and redirects, and every word after a runner (PRIV_RUNNERS) in its simple command.
+    Linear in the view's length, and errs towards more positions."""
+    out, start, runner, skip = [], True, False, False
+    words = list(re.finditer(r"\S+", view))
+    for k, m in enumerate(words):
+        w = m.group()
+        if SEPARATOR.fullmatch(w):
+            start, runner, skip = True, False, False
+            continue
+        if skip:  # a redirect's target
+            skip = False
+            continue
+        if runner:
+            out.append(m.start())
+        if not start:
+            continue
+        if w in SHELL_KEYWORDS or re.fullmatch(r"\w+=\S*", w):
+            continue
+        if REDIRECT_OP.fullmatch(w):
+            skip = True
+            continue
+        if w.isdigit() and k + 1 < len(words) and REDIRECT_OP.fullmatch(words[k + 1].group()):
+            continue  # the 2 of 2>/dev/null
+        if not runner:
+            out.append(m.start())
+        start = False
+        runner = re.sub(r".*/", "", w) in PRIV_RUNNERS
+    return out
+
+
+class Raw(str):
+    """A view that couldn't be parsed (an unclosed quote, nesting too deep): raw text, matched loosely."""
 
 
 class Code(str):
@@ -431,10 +498,42 @@ BACKTICK_TEXT = re.compile(r"(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|lua|o
 TO_SHELL = re.compile(r"\|&?\s*(?:sudo\s+)?(?:[\w./-]*/)?(?:sh|bash|zsh|dash|ksh|fish|xargs|source|\.)(?=\s|$)")
 
 
+# Python reaching a function by name without writing it as code: os.__dict__["system"], vars(os)[...], ...
+PY_DYNAMIC = re.compile(r"\b(?:__dict__|vars|locals|__builtins__|builtins|ctypes|cffi|attrgetter|methodcaller"
+                        r"|__getattribute__|setattr)\b")
+PY_LANG = re.compile(r"(?:python|pypy)[0-9.]*")
+
+
+def python_names(code):
+    """Python code without its comments and its plain text strings, so that doc text it writes ("add a cron job
+    with these commands") doesn't make it look like code that starts a process. Only a string literal holding
+    whitespace counts as text; a one-word string ("system") may be a name looked up at run time, and f-/t-strings
+    run the code in their {...}, so both stay. None if the code isn't valid Python tokens (check all of it)."""
+    import io
+    import tokenize
+    try:
+        out = []
+        for tok in tokenize.generate_tokens(io.StringIO(code).readline):
+            if tok.type == tokenize.COMMENT:
+                continue
+            if tok.type == tokenize.STRING:
+                prefix = re.match(r"[A-Za-z]*", tok.string).group().lower()
+                if "f" not in prefix and "t" not in prefix and re.search(r"\s", tok.string):
+                    out.append('""')
+                    continue
+            out.append(tok.string)
+        return " ".join(out)
+    except Exception:
+        return None
+
+
 def spawns(code):
     """Can this interpreter code start a process?"""
-    return bool(SPAWNS.search(code) or (not BACKTICK_TEXT.fullmatch(getattr(code, "lang", ""))
-                                        and BACKTICK_SPAWNS.search(code)))
+    lang = getattr(code, "lang", "")
+    names = python_names(code) if PY_LANG.fullmatch(lang) else None
+    if names is not None:
+        return bool(SPAWNS.search(names) or PY_DYNAMIC.search(names))
+    return bool(SPAWNS.search(code) or (not BACKTICK_TEXT.fullmatch(lang) and BACKTICK_SPAWNS.search(code)))
 
 
 def is_code(view, to_shell=False):
@@ -462,7 +561,7 @@ class Parser:
         try:
             self.views.extend(Parser(text, self.depth + 1).run())
         except ParseError:
-            self.views.append(text)
+            self.views.append(Raw(text))
 
     def parse_list(self, until):
         """Parse commands up to the end, or (until=")") the ")" that closes a $( or <(. Returns the view."""
@@ -648,6 +747,10 @@ class Parser:
         elif any(k and k.startswith("code") for k in kinds):
             lang = next(k for k in kinds if k and k.startswith("code"))[len("code:"):]
             self.views.append(Code(body, lang))
+            if not quoted:  # the shell runs its $(...) and `...` before the interpreter reads it
+                p = Parser(body, self.depth + 1)
+                p.read_dq(None)
+                self.views.extend(p.views)
         elif not quoted:  # an unquoted here-doc still runs its $(...) and `...`
             p = Parser(body, self.depth + 1)
             p.read_dq(None)
@@ -685,7 +788,16 @@ def views(cmd):
     try:
         return Parser(cmd).run()
     except Exception:  # can't parse it (unclosed quote, ...): check the raw text, as a fail-safe
-        return [cmd]
+        return [Raw(cmd)]
+
+
+def match(rx, loose, view, unsure):
+    """Rules with a loose form match at command positions of a parsed view, loosely where the parse can't say."""
+    if not loose:
+        return rx.search(view)
+    if unsure or isinstance(view, (Code, Raw)):
+        return loose.search(view)
+    return any(rx.match(view, i) for i in cmd_positions(view))
 
 
 def check(cmd):
@@ -693,12 +805,17 @@ def check(cmd):
     hits, decision = [], None
     texts = views(cmd)
     to_shell = any(TO_SHELL.search(t) for t in texts if not isinstance(t, Code))
+    # Can't tell what runs: a program given by a $variable or $(...), or text piped into a shell. Then rules with a
+    # loose form match it on every view, and on the raw command line (its quoted text may be what runs).
+    unsure = to_shell or any(DYNAMIC.search(t) for t in texts if not isinstance(t, Code))
+    raw = [Raw(cmd)] if unsure else []
     # an argument list (subprocess.run(['pip', 'install', 'x'])) read as the command line it runs
     texts += [Code(re.sub(r"['\"]\s*,\s*['\"]", " ", t), t.lang) for t in texts if isinstance(t, Code) and spawns(t)]
-    for dec, cat, label, rx, where, unless in RULES:
+    for dec, cat, label, rx, where, unless, loose in RULES:
         if (cat, label) in hits:
             continue
-        if any(rx.search(t) and not (unless and not isinstance(t, Code) and unless(t)) for t in texts
+        if any(match(rx, loose, t, unsure)
+               and not (unless and not isinstance(t, Code) and unless(t)) for t in texts + (raw if loose else [])
                if where == "both" or (where == "code") == is_code(t, to_shell)):
             hits.append((cat, label))
             if dec == "deny" or decision is None:
