@@ -1231,20 +1231,27 @@ class Install(unittest.TestCase):
         plist = os.path.join(home, "Library", "LaunchAgents", "local.dotfiles.claude-usage-report.plist")
         if sys.platform == "darwin":
             text = read(plist)
-            # the script is the program, so macOS names the background item after it, not "python3"
-            script = os.path.join(home, ".dotfiles", "scripts", "claude-usage-report")
-            run = os.path.join(home, ".dotfiles", "scripts", "job-run")
-            self.assertIn(f"<array><string>{run}</string><string>claude-usage-report</string><string>{script}"
-                          "</string></array>", text)
+            # each plist starts its own named launcher, so macOS names the background item "dotfiles-<job>",
+            # not "job-run" or "python3"
+            launchers = os.path.join(home, ".local", "share", "dotfiles", "launchers")
+            scripts = os.path.join(home, ".dotfiles", "scripts")
+            self.assertIn(f"<array><string>{launchers}/dotfiles-claude-usage-report</string></array>", text)
             self.assertIn("<key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer>", text)
-            agents = {"claude-overnight": "<key>Hour</key><integer>2</integer>",
-                      "job-watchdog": "<key>StartInterval</key><integer>3600</integer>"}
-            for name, when in agents.items():
-                other = read(plist.replace("claude-usage-report", name))
-                self.assertIn(when, other)
-                self.assertIn(f"/Library/Logs/{name}.log</string>", other)
-            self.assertIn("<string>claude-overnight</string>", read(plist.replace("claude-usage-report",
-                                                                                   "claude-overnight")))
+            agents = {"claude-usage-report": f"exec {scripts}/job-run claude-usage-report {scripts}/claude-usage-report",
+                      "claude-overnight": f"exec {scripts}/job-run claude-overnight {scripts}/claude-overnight",
+                      "job-watchdog": f"exec {scripts}/job-watchdog"}
+            for name, cmd in agents.items():
+                launcher = os.path.join(launchers, "dotfiles-" + name)
+                self.assertTrue(os.access(launcher, os.X_OK))
+                self.assertIn(cmd + " \n", read(launcher))
+                self.assertIn(f"/Library/Logs/{name}.log</string>", read(plist.replace("claude-usage-report", name)))
+            self.assertIn("<key>Hour</key><integer>2</integer>",
+                          read(plist.replace("claude-usage-report", "claude-overnight")))
+            self.assertIn("<key>StartInterval</key><integer>3600</integer>",
+                          read(plist.replace("claude-usage-report", "job-watchdog")))
+            r = subprocess.run([os.path.join(launchers, "dotfiles-job-watchdog")], capture_output=True, text=True,
+                               env=dict(os.environ, HOME=home))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))  # the launcher runs; no problems, so silent
             conf = os.path.join(home, ".config", "dotfiles")
             self.assertEqual(read(os.path.join(conf, "jobs.conf")), read(os.path.join(CLAUDE, "jobs.conf.example")))
             self.assertEqual(oct(os.stat(os.path.join(conf, "overnight-queue")).st_mode & 0o777), "0o600")

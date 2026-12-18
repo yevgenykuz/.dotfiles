@@ -248,7 +248,9 @@ Files
   to ``~/.local/state/dotfiles-jobs/``; the watchdog checks each against its schedule in ``~/.config/dotfiles/jobs.conf``
   (untracked, seeded from ``claude/jobs.conf.example``) and posts to Slack only when a job missed its time or failed.
   No Claude. To watch another project's job, put ``~/.dotfiles/scripts/job-run <name>`` in front of its LaunchAgent's
-  program and add a line to ``jobs.conf``
+  program and add a line to ``jobs.conf``. Each plist here starts a generated launcher,
+  ``~/.local/share/dotfiles/launchers/dotfiles-<job>``, because macOS names a background item (Login Items &
+  Extensions) after the plist's first program: through ``job-run`` directly, every job would show as "job-run"
 * ``~/Library/LaunchAgents/local.dotfiles.claude-overnight.plist`` - **generated, macOS**: runs ``claude-overnight``
   nightly at 02:00: each job in ``~/.config/dotfiles/overnight-queue`` (untracked, empty by default; one line each:
   repo, token cap, task) runs with headless Claude Code on its own new branch in a worktree, with the repo's
