@@ -1044,7 +1044,9 @@ class Install(unittest.TestCase):
         plist = os.path.join(home, "Library", "LaunchAgents", "local.dotfiles.claude-usage-report.plist")
         if sys.platform == "darwin":
             text = read(plist)
-            self.assertIn(os.path.join(home, ".dotfiles", "scripts", "claude-usage-report"), text)
+            # the script is the program, so macOS names the background item after it, not "python3"
+            script = os.path.join(home, ".dotfiles", "scripts", "claude-usage-report")
+            self.assertIn(f"<array><string>{script}</string></array>", text)
             self.assertIn("<key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer>", text)
             if shutil.which("plutil"):
                 self.assertEqual(subprocess.run(["plutil", "-lint", "-s", plist]).returncode, 0)

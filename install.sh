@@ -143,7 +143,8 @@ run the guided setup (dotfiles-guide) or: claude-approve add <dir>"
 
 # macOS: a user LaunchAgent that runs scripts/claude-usage-report (weekly token use per project + the week's
 # /retro entries, posted to Slack via notify.sh) on Mondays at 09:00 local time; launchd catches up after sleep.
-# The plist is generated here (it holds this machine's paths), never tracked. DOTFILES_NO_LAUNCHCTL=1 writes the
+# The plist is generated here (it holds this machine's paths), never tracked. The script itself is the program
+# (its shebang finds python3 on the plist's PATH), so Login Items & Extensions names it, not "python3". DOTFILES_NO_LAUNCHCTL=1 writes the
 # plist without loading it (the tests use it).
 function install_usage_report_agent() {
   local label="local.dotfiles.claude-usage-report"
@@ -157,7 +158,7 @@ function install_usage_report_agent() {
 <dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key>
-  <array><string>/usr/bin/python3</string><string>$HOME/.dotfiles/scripts/claude-usage-report</string></array>
+  <array><string>$HOME/.dotfiles/scripts/claude-usage-report</string></array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string></dict>
   <key>StartCalendarInterval</key>
