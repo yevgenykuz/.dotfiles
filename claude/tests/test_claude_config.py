@@ -533,6 +533,52 @@ class DirGuard(unittest.TestCase):
             return out["permissionDecision"], out["permissionDecisionReason"]
         return "allow", ""
 
+    def test_xcode_app_read_only(self):
+        # /Applications/Xcode.app is the one folder outside $HOME (and external drives) that can be approved: read-only
+        xc = os.path.realpath("/Applications/Xcode.app")
+        env = dict(os.environ, HOME=self.home)
+        for p, ok in ((xc, True), (f"{xc}/Contents/Developer", True), ("/Applications", False),
+                      (f"{xc}-evil", False), ("/Applications/Other.app", False), (f"{xc}/../Other.app", False),
+                      ("/etc", False)):
+            with self.subTest(valid_root=p):
+                r = subprocess.run([sys.executable, DIR_GUARD, "--valid-root", p], env=env, capture_output=True)
+                self.assertEqual(r.returncode == 0, ok)
+        with open(self.list, "a") as f:
+            f.write(f"{xc}\n")
+        p = self.proj
+        os.symlink(xc, f"{p}/xlink")  # a link in the project that points into it
+        for tool, ti in [("Read", {"file_path": f"{xc}/Contents/Info.plist"}),
+                         ("Grep", {"pattern": "x", "path": f"{xc}/Contents"}),
+                         ("Bash", {"command": f"ls {xc}/Contents/Developer"}),
+                         ("Bash", {"command": f"cp {xc}/Contents/Info.plist {p}/Info.plist"})]:
+            with self.subTest(allowed=ti):
+                self.assertEqual(self.run_guard(tool, ti, p)[0], "allow")
+        for tool, ti, project in [
+            ("Write", {"file_path": f"{xc}/Contents/x"}, p),
+            ("Edit", {"file_path": f"{xc}/Contents/Info.plist"}, p),
+            ("Bash", {"command": f"touch {xc}/x"}, p),
+            ("Bash", {"command": f"echo x > {xc}/x"}, p),
+            ("Bash", {"command": f"cp {p}/a {xc}/Contents/"}, p),
+            ("Bash", {"command": f"sudo rm -rf {xc}"}, p),
+            ("Bash", {"command": f"git -C {xc} init"}, p),
+            ("Bash", {"command": f"ln -s {p}/a {xc}/a"}, p),
+            ("Bash", {"command": f"echo x | tee {xc}/x"}, p),
+            ("Bash", {"command": f"sed -i '' s/a/b/ {xc}/Contents/Info.plist"}, p),
+            ("Bash", {"command": f"mv {xc}/Contents/Info.plist {p}/"}, p),
+            ("Bash", {"command": f"cd {xc} && touch x"}, p),
+            ("Write", {"file_path": f"{p}/../../../../{xc}/x"}, p),
+            ("Write", {"file_path": f"{p}/xlink/x"}, p),
+            # a session can't run in it, so it can't make it its own project
+            ("Read", {"file_path": f"{xc}/Contents/Info.plist"}, xc),
+            ("Write", {"file_path": f"{xc}/x"}, f"{xc}/Contents"),
+        ]:
+            with self.subTest(denied=ti, project=project):
+                self.assertEqual(self.run_guard(tool, ti, project)[0], "deny")
+        # a ! line still wins inside it
+        with open(self.list, "a") as f:
+            f.write(f"!{xc}/Contents/Developer\n")
+        self.assertEqual(self.run_guard("Read", {"file_path": f"{xc}/Contents/Developer/x"}, p)[0], "deny")
+
     def test_live_config_asks(self):
         p = self.proj
         for tool, ti, project in [

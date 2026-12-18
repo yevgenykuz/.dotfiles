@@ -21,7 +21,7 @@ ensure_list() {
   mkdir -p "$(dirname "$list")"
   printf '%s\n' "# ~/.claude/approved-dirs - the ONLY folders Claude Code may work in on this machine. Untracked." \
     "# Enforced on every tool call by ~/.claude/hooks/dir-guard.py; Claude itself can't edit this file." \
-    "# One folder per line (covers all its subfolders); only inside \$HOME or on an external drive." \
+    "# One folder per line (covers all its subfolders); only inside \$HOME, on an external drive, or /Applications/Xcode.app (read-only)." \
     "# Lines starting with ! are exclusions and always win. iCloud Drive and ~/Library/CloudStorage are" \
     "# always excluded. Manage it with: claude-approve add|exclude|remove|check|list" > "$list"
   chmod 600 "$list"
@@ -31,7 +31,7 @@ cmd="${1:-list}"
 case "$cmd" in
   add)
     dir="$(resolve "${2:-.}")"
-    python3 "$guard" --valid-root "$dir" || { echo "Refusing: $dir is outside \$HOME and not on an external drive" >&2; exit 1; }
+    python3 "$guard" --valid-root "$dir" || { echo "Refusing: $dir is outside \$HOME, not on an external drive and not /Applications/Xcode.app" >&2; exit 1; }
     ensure_list
     entry="$(pretty "$dir")"
     grep -qxF "$entry" "$list" && { echo "Already approved: $entry"; exit 0; }

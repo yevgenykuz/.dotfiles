@@ -332,6 +332,7 @@ Approved folders
   and every new folder must be added by you. Enforced on every tool call by ``dir-guard.py`` (a ``PreToolUse`` hook):
 
 * never above ``$HOME``, except approved external drives (``/Volumes/<drive>``, ``/media``, ``/run/media``, ``/mnt``)
+  and ``/Applications/Xcode.app``, which can only be approved for reading
 * iCloud Drive (``~/Library/Mobile Documents``) and ``~/Library/CloudStorage`` (OneDrive, Google Drive, Dropbox)
   are always blocked; if iCloud "Desktop & Documents" sync is on, don't approve ``~/Desktop`` / ``~/Documents``
 * exclusions win over approvals; symlinks and ``..`` are resolved, so they can't escape

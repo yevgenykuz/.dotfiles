@@ -10,7 +10,9 @@ Rules:
   * Approved folders are listed in ~/.claude/approved-dirs: one path per line, `~` allowed, each entry
     covers all its subfolders. A line starting with `!` excludes a path; exclusions always win.
   * An approved folder must be inside $HOME, or on an external-drive mount (/Volumes/<drive>/...,
-    /media/..., /run/media/..., /mnt/...). Anything else (/, /etc, /opt, ...) is ignored even if listed.
+    /media/..., /run/media/..., /mnt/...), or one of the READ_ONLY_ROOTS (/Applications/Xcode.app). Anything else
+    (/, /etc, /opt, ...) is ignored even if listed.
+  * READ_ONLY_ROOTS may be approved for reading only: nothing in them is ever written, and no session runs in them.
   * Cloud-synced folders (~/Library/Mobile Documents = iCloud Drive, ~/Library/CloudStorage = OneDrive,
     Google Drive, Dropbox, ...) are always excluded.
   * Built-in allowances that Claude Code itself needs: its per-user temp dir (/tmp/claude-<uid>) and this
@@ -60,6 +62,8 @@ import sys
 HOME = os.path.realpath(os.path.expanduser("~"))
 LIST = os.environ.get("CLAUDE_DIR_GUARD_LIST", os.path.join(HOME, ".claude", "approved-dirs"))
 EXTERNAL_MOUNTS = ("/Volumes", "/media", "/run/media", "/mnt")
+# outside $HOME but approvable, for reading only (realpath: a symlinked Xcode.app counts as its target)
+READ_ONLY_ROOTS = [os.path.realpath("/Applications/Xcode.app")]
 CLOUD_SYNCED = [os.path.join(HOME, "Library", "Mobile Documents"), os.path.join(HOME, "Library", "CloudStorage")]
 DEVICES = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero", "/dev/random", "/dev/urandom"}
 PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
@@ -99,7 +103,7 @@ def under(p, root):
 
 
 def valid_root(p):
-    if under(p, HOME):
+    if under(p, HOME) or any(under(p, r) for r in READ_ONLY_ROOTS):
         return True
     # external drive: must name a drive below the mount point, and must not resolve back to the system disk
     return any(p.startswith(m + "/") and len(p) > len(m) + 1 for m in EXTERNAL_MOUNTS)
@@ -135,6 +139,8 @@ def verdict(p, rules, extra_ok=(), write=True):
         return None
     if write and any(under(p, x) for x in PROTECTED):
         return f"{p} is protected (Claude guard config / settings)"
+    if write and any(under(p, r) for r in READ_ONLY_ROOTS):
+        return f"{p} is in a read-only folder (approved for reading only)"
     if any(under(p, x) for x in list(CLAUDE_TMP) + list(extra_ok)):
         return None
     for x in excluded:
