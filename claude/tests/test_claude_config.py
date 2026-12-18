@@ -264,6 +264,20 @@ RISK_CASES = [
     (ASK, "python3 -c 'import os; vars(os)[\" system\".strip()](\"crontab -e\")'"),
     (ASK, "python3 -c 'import os; f\"{os.system(\\\"sudo x\\\")}\"'"),
     (ASK, 'echo "unclosed; sudo x'),                            # can't parse: raw text, matched loosely
+    # secret-file names in Python text (a doc or script it writes) pass; a name the code may open still asks
+    (PASS, "python3 - <<'PY'\ns = open('g').read()\ns = s.replace('a', '''WEBHOOK=\"$HOME/.config/claude-alerts/"
+           "slack_webhook\"\nmore''')\nopen('g', 'w').write(s)\nPY"),
+    (PASS, "python3 - <<'PY'\nopen('d.md', 'w').write('Store the URL in slack_webhook and never print it.')\nPY"),
+    (PASS, "python3 - <<'PY'\n# reads ~/.config/claude-alerts/slack_webhook later\nprint(1)\nPY"),
+    (PASS, "python3 - <<'PY'\nt = '''Never commit .env files\nor id_rsa keys'''\nopen('d.md', 'w').write(t)\nPY"),
+    (ASK, "python3 - <<'PY'\nprint(open('/Users/x/.config/claude-alerts/slack_webhook').read())\nPY"),
+    (ASK, "python3 - <<'PY'\nimport os\nprint(open(os.path.expanduser('~/.config/claude-alerts/slack_webhook')).read())\nPY"),
+    (ASK, "python3 - <<'PY'\nprint(open('/Users/x/My Docs/.env').read())\nPY"),   # a path with spaces
+    (ASK, "python3 - <<'PY'\np = 'cat ~/.env'\nprint(p)\nPY"),                        # ends in the name
+    (ASK, "python3 - <<'PY'\nhome = '/x'\nprint(open(f'{home}/tls.pem').read())\nPY"),
+    (ASK, "python3 - <<'PY'\nprint(open('''/x/.env''').read())\nPY"),
+    (ASK, "python3 - <<'PY'\nx = 'broken text about ~/.env\nPY"),                    # not Python: all of it counts
+    (ASK, "node -e 'console.log(require(\"fs\").readFileSync(\"x/slack_webhook\", \"utf8\"))'"),
     # pmset: reading settings (-g ...) passes, changing them asks
     (PASS, "pmset -g"),
     (PASS, "pmset -g custom 2>/dev/null | head -40"),

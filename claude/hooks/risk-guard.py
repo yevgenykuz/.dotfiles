@@ -400,10 +400,12 @@ add("ask", S, "prints a token", B + r"(?:gcloud\s+auth\s+(?:application-default\
     r"|kubectl\s+config\s+view\b" + SEG + r"--raw|docker\s+login|npm\s+token)")
 # In a shell command any mention counts. In code that can't start a process (python -c, a here-doc fed to node, ...)
 # only a quoted name or one after a / (open(".env"), f"{d}/tls.pem"): `m.key` there is attribute access, and
-# "copy .env.example to .env" in a string is text.
-SECRET_FILE = (r"(?:\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w-]+)?|\.npmrc|\.netrc|\.pgpass|\.pypirc"
+# "copy .env.example to .env" in a string is text. In Python, text strings don't count at all (code_text_view):
+# a multi-line string, or a sentence that doesn't end in the name, so a doc it writes may mention slack_webhook.
+SECRET_NAME = (r"(?:\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[\w-]+)?|\.npmrc|\.netrc|\.pgpass|\.pypirc"
                r"|\.aws/credentials|credentials\.json|id_(?:rsa|ed25519|ecdsa|dsa)\w*|[\w-]*_webhook"
-               r"|[\w-]+\.(?:pem|p12|pfx|key|keystore|jks))(?=[\s'\";|&)`]|$)")
+               r"|[\w-]+\.(?:pem|p12|pfx|key|keystore|jks))")
+SECRET_FILE = SECRET_NAME + r"(?=[\s'\";|&)`]|$)"
 add("ask", S, "secret file", r"(?:^|(?<=[\s/'\"=<]))" + SECRET_FILE)
 add("ask", S, "secret file", r"(?<=[/'\"])" + SECRET_FILE, where="code")
 
@@ -504,11 +506,12 @@ PY_DYNAMIC = re.compile(r"\b(?:__dict__|vars|locals|__builtins__|builtins|ctypes
 PY_LANG = re.compile(r"(?:python|pypy)[0-9.]*")
 
 
-def python_names(code):
+def python_names(code, is_text=None):
     """Python code without its comments and its plain text strings, so that doc text it writes ("add a cron job
     with these commands") doesn't make it look like code that starts a process. Only a string literal holding
     whitespace counts as text; a one-word string ("system") may be a name looked up at run time, and f-/t-strings
-    run the code in their {...}, so both stay. None if the code isn't valid Python tokens (check all of it)."""
+    run the code in their {...}, so both stay. is_text(literal), if given, must also say yes. None if the code
+    isn't valid Python tokens (check all of it)."""
     import io
     import tokenize
     try:
@@ -518,13 +521,35 @@ def python_names(code):
                 continue
             if tok.type == tokenize.STRING:
                 prefix = re.match(r"[A-Za-z]*", tok.string).group().lower()
-                if "f" not in prefix and "t" not in prefix and re.search(r"\s", tok.string):
+                if ("f" not in prefix and "t" not in prefix and re.search(r"\s", tok.string)
+                        and (is_text is None or is_text(tok.string[len(prefix):]))):
                     out.append('""')
                     continue
             out.append(tok.string)
         return " ".join(out)
     except Exception:
         return None
+
+
+SECRET_AT_END = re.compile(SECRET_NAME + r"\s*['\"]*$")
+
+
+def names_a_file(literal):
+    """Could this string literal (quotes included) be a file name: one line that is a path, or ends in a secret
+    file's name ("/Users/x/My Docs/.env", "cp .env.example .env")? Then it is not text."""
+    body = literal.strip("'\"")
+    return "\n" not in body and bool(PATHLIKE.fullmatch(body) or SECRET_AT_END.search(literal))
+
+
+def code_text_view(view):
+    """What code-only rules (the secret-file name) see of interpreter code: Python without comments and text
+    strings, so a doc it writes that mentions ~/.config/x/slack_webhook passes, while open(".env") or a
+    one-line path still counts. Other languages, or code Python can't tokenize: all of it."""
+    if isinstance(view, Code) and PY_LANG.fullmatch(view.lang):
+        names = python_names(view, lambda s: not names_a_file(s))
+        if names is not None:
+            return names
+    return view
 
 
 def spawns(code):
@@ -814,7 +839,7 @@ def check(cmd):
     for dec, cat, label, rx, where, unless, loose in RULES:
         if (cat, label) in hits:
             continue
-        if any(match(rx, loose, t, unsure)
+        if any(match(rx, loose, code_text_view(t) if where == "code" else t, unsure)
                and not (unless and not isinstance(t, Code) and unless(t)) for t in texts + (raw if loose else [])
                if where == "both" or (where == "code") == is_code(t, to_shell)):
             hits.append((cat, label))
