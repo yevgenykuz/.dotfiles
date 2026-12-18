@@ -860,7 +860,8 @@ brain_create() {
 Claude Code's shared notes across all projects on this machine, kept as an Obsidian vault
 (open this folder with "Open folder as vault"). Created by dotfiles-guide (step 11) on $TODAY.
 
-- Written by Claude, only with your OK: dir-guard asks you before every write here, from any session.
+- Written by Claude without asking, from any session, and committed and pushed with \`brain-sync\`.
+  Writes under \`.git/\` or \`.obsidian/\` still ask you.
 - Read by every Claude session: \`INDEX.md\` is imported by \`~/.claude/CLAUDE.md\`; notes are read on demand.
 - Rules that must always apply stay in \`~/.claude/CLAUDE.md\`; facts about one project stay in that
   project's memory. This vault holds what helps across projects.
@@ -906,7 +907,7 @@ brain_github_repo() {
 }
 step_brain() {
   step "11. Claude's brain (~/projects/brain, an Obsidian vault)"
-  info "Notes Claude shares across projects. Claude reads them in every session and changes them only with your OK."
+  info "Notes Claude shares across projects. Claude reads them in every session and keeps them current without asking."
   if [ -f "$BRAIN_DIR/INDEX.md" ] && [ -d "$BRAIN_DIR/.git" ]; then ok "vault exists ($(brain_note_count) notes)"
   else
     todo "no vault yet (Claude sessions import its INDEX.md once it exists)"
