@@ -28,6 +28,10 @@ everything the push would publish, and report to the user before it goes out:
   leave them in the history. Commit only with the user's OK, as always (and re-sign: see the global CLAUDE.md).
 - Anything sensitive already in the public history: tell the user once; rewrite published history only if they
   ask.
+- A public repo with real application or library code (not only dotfiles, shell or automation scripts, config or
+  docs): also run Claude Code's built-in `/security-review` on the same changes and report its findings next to
+  yours. It looks for code vulnerabilities (injection, auth, crypto, deserialization, XSS, data exposure); this
+  review looks for private details. Neither replaces the other. Skip it for script and docs repos like dotfiles.
 - A `pre-commit` + `pre-push` hook (`public-repo-check`) also scans for common patterns. It doesn't replace
   your review: it can't judge context (employer names, work hosts), so review anyway.
 
