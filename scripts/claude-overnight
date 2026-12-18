@@ -15,7 +15,7 @@ Queue file, one job per line (# starts a comment line):
 
 Each job:
   - repo must be a git repo in ~/.claude/approved-dirs (dir-guard would block Claude anywhere else);
-  - claude -w overnight-<date>-<n>-<words>: Claude Code makes a git worktree on a new branch under
+  - claude -w overnight-<date>-<HHMM>-<n>-<words>: Claude Code makes a git worktree on a new branch under
     <repo>/.claude/worktrees/ (it starts from the pushed default branch, origin's HEAD, not local commits), so your
     checkout and any open session in it are not touched; the worktree is removed afterwards unless it holds
     uncommitted work (the branch stays);
@@ -259,7 +259,7 @@ def main():
             print("  ".join(job))
         print(f"{len(jobs)} job(s) in {QUEUE}")
         return 0
-    stamp = dt.datetime.now().strftime("%Y%m%d")
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")  # a rerun the same day gets a new branch
     failed = 0
     for n in range(1, len(jobs) + 1):
         _, jobs_now = read_queue()  # the first job line is always the next one
