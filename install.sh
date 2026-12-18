@@ -389,6 +389,7 @@ function install_macos_packages() {
     font-sauce-code-pro-nerd-font font-jetbrains-mono-nerd-font
     keka kekaexternalhelper
     iterm2
+    brave-browser
     macvim syntax-highlight
     obsidian
     vlc gimp
