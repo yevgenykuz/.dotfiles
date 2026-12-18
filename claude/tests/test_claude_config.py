@@ -545,13 +545,26 @@ class DirGuard(unittest.TestCase):
             ("Edit", {"file_path": f"{self.home}/.claude/CLAUDE.md"}, self.dot),
             ("Edit", {"file_path": f"{self.dot}/claude/CLAUDE.md"}, self.dot),
             ("Edit", {"file_path": f"{self.dot}/claude/statusline.sh"}, self.dot),
-            ("Bash", {"command": "sed -i '' s/a/b/ claude/alerts/notify.sh"}, self.dot),
+            ("Bash", {"command": "sed -i '' s/a/b/ claude/statusline.sh"}, self.dot),
             ("Write", {"file_path": f"{self.dot}/claude/skills/s/SKILL.md"}, self.dot),
         ]:
             with self.subTest(tool=tool, ti=ti):
                 got, reason = self.run_guard(tool, ti, project)
                 self.assertEqual(got, "ask", reason)
                 self.assertIn("live Claude config", reason)
+
+    def test_notify_sh_not_asked(self):
+        # the user's choice: notify.sh is edited like any repo file in a ~/.dotfiles session, by its repo path or its
+        # link; from any other session it is outside the project and stays denied
+        repo, link = f"{self.dot}/claude/alerts/notify.sh", f"{self.home}/.config/claude-alerts/notify.sh"
+        for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
+                         ("Bash", {"command": "sed -i '' s/a/b/ claude/alerts/notify.sh"})]:
+            with self.subTest(tool=tool, ti=ti):
+                self.assertEqual(self.run_guard(tool, ti, self.dot)[0], "allow")
+        for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
+                         ("Bash", {"command": f"sed -i '' s/a/b/ {repo}"}), ("Bash", {"command": f"cp x {link}"})]:
+            with self.subTest(tool=tool, ti=ti, session="other project"):
+                self.assertEqual(self.run_guard(tool, ti, self.proj)[0], "deny")
 
     def test_project_store_from_transcript(self):
         # the session's notes under ~/.claude/projects/<project>/ are writable, also for a Remote Control session,

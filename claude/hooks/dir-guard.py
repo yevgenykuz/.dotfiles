@@ -29,10 +29,11 @@ Rules:
     under its .git/ (hooks, config) or .obsidian/ (Obsidian plugins), live config (below), and git commands in it
     other than add/commit/push/pull/fetch/rm/mv/restore, or with -c/--git-dir/--work-tree/--exec-path options or
     GIT_* variables set in the command.
-  * Live Claude config is asked the same way: writes to the files ~/.claude/CLAUDE.md, ~/.claude/statusline.sh,
-    ~/.config/claude-alerts/notify.sh and ~/.claude/skills/*/SKILL.md point to (symlinks into ~/.dotfiles/claude, so
-    editing the repo copy changes them at once), and to any project's .claude/settings*.json, .claude/hooks/ and
-    .mcp.json. These still have to pass every other rule (a write outside the session's project is denied).
+  * Live Claude config is asked the same way: writes to the files ~/.claude/CLAUDE.md, ~/.claude/statusline.sh and
+    ~/.claude/skills/*/SKILL.md point to (symlinks into ~/.dotfiles/claude, so editing the repo copy changes them at
+    once), and to any project's .claude/settings*.json, .claude/hooks/ and .mcp.json. These still have to pass every
+    other rule (a write outside the session's project is denied). ~/.config/claude-alerts/notify.sh is left out on
+    purpose (the user's choice): a ~/.dotfiles session edits it like any other repo file.
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
@@ -69,7 +70,6 @@ PROJECTS = os.path.join(HOME, ".claude", "projects")
 # Claude's shared knowledge vault: any session writes its notes; its .git/ and .obsidian/ need the user's OK (an "ask")
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
 LIVE_LINKS = [os.path.join(HOME, ".claude", "CLAUDE.md"), os.path.join(HOME, ".claude", "statusline.sh"),
-              os.path.join(HOME, ".config", "claude-alerts", "notify.sh"),
               os.path.join(HOME, ".claude", "skills", "*", "SKILL.md")]
 BRAIN_ASK = (".git", ".obsidian")  # inside the brain: these hold hooks, git config and plugins, which run code
 # git subcommands that only record or sync notes; any other git command in the brain asks (git config, remote, ...)
