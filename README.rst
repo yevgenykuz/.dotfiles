@@ -226,6 +226,9 @@ Files
   imports ``~/.claude/machine.md`` and the brain's ``~/projects/brain/INDEX.md``
 * ``~/.claude/settings.json`` - **merged**: ``claude/settings.base.json`` merged into the existing file (backup kept),
   then ``~/.claude/settings.machine.json`` on top
+* ``~/.claude/bin/claude-install`` - **copied** from ``claude/install-verified.py``: lets Claude re-apply this config
+  itself (it runs outside the sandbox), but only when ``install.sh`` and every file under ``claude/`` match what is
+  pushed to GitHub's ``main``, so guard and settings changes go live only after a push you approved
 * ``~/.claude/hooks/session-start.py`` - **copied**: a ``SessionStart`` hook that prints a short orientation (repo,
   branch, ``git status`` capped at 15 lines, last 3 commits, the first 20 lines of ``HANDOFF.md`` or the project's
   ``notes/handoff.md``); silent outside git repos, never fails the session

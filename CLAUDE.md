@@ -18,6 +18,7 @@ update_system                 # on PATH via scripts/; brew/apt update+upgrade+cl
 vim +PlugInstall +qall!       # reinstall vim plugins (vim-plug)
 zsh ~/.dotfiles/sdkman.sh     # SDKMAN + latest Temurin JDK 11/17/21/25 (25 default, old builds pruned) + maven + gradle
 bash ~/.dotfiles/install.sh --claude-only   # re-apply only the Claude Code config
+~/.claude/bin/claude-install   # the same, run by Claude outside the sandbox: only if install.sh + claude/ match GitHub's main
 dotfiles-guide [--status]     # guided post-install setup (GPG, git identity, gh, Claude, Slack, folders, Touch ID, brain)
 dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key (default: one per machine, step 9)
 dotfiles-guide --security    # read-only security check (macOS posture on Macs; SSH, history, leftover secrets)
@@ -74,7 +75,10 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
   matcher, `_`-prefixed keys are merge directives); on macOS it also writes and loads the usage-report LaunchAgent
-  (`install_usage_report_agent`; `DOTFILES_NO_LAUNCHCTL=1` skips loading). `dir-guard.py` is a
+  (`install_usage_report_agent`; `DOTFILES_NO_LAUNCHCTL=1` skips loading). It copies `claude/install-verified.py` to
+  `~/.claude/bin/claude-install`, the one command the sandbox lets Claude run outside it to re-apply this config: it
+  asks GitHub's API (never the repo's git, whose refs and config a session can change) for `install.sh` and `claude/**`
+  on main and installs nothing unless every file matches, so a guard or settings change goes live only once pushed. `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
   dir); its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
@@ -191,7 +195,7 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
 ## Permissions
 
 - OK without asking: read anything in the repo; run `python3 claude/tests/test_claude_config.py`, `bash -n`,
-  `risk-guard.py --test` and `claude-usage-report --dry-run`; edit files and commit (signed) for a change I asked for.
+  `risk-guard.py --test`, `claude-usage-report --dry-run` and, after a push, `~/.claude/bin/claude-install`; edit files and commit (signed) for a change I asked for.
 - Ask first: push (run `public-push-review` first); run `install.sh` or `dotfiles-guide`; a guard change that
   makes it ask or block less; anything that writes outside the repo (except notes, memory and the brain).
 - Never: put secrets, webhook URLs, session-log data, or machine- or employer-specific details in tracked files;

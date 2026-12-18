@@ -133,6 +133,8 @@ function install_claude_config() {
   install -m 755 "$src/hooks/dir-guard.py" "$dest/hooks/dir-guard.py"
   install -m 755 "$src/hooks/risk-guard.py" "$dest/hooks/risk-guard.py"
   install -m 755 "$src/hooks/session-start.py" "$dest/hooks/session-start.py"
+  mkdir -p "$dest/bin"   # claude-install: lets Claude re-apply this config, but only what is pushed (see the file)
+  install -m 755 "$src/install-verified.py" "$dest/bin/claude-install"
   rm -f "$dest/hooks/install-guard.py"   # replaced by risk-guard.py
   [ -f "$dest/machine.md" ] || install -m 644 "$src/machine.md.example" "$dest/machine.md"
   python3 "$src/merge-settings.py" --base "$src/settings.base.json" \

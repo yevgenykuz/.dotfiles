@@ -570,6 +570,7 @@ class DirGuard(unittest.TestCase):
                              ("Bash", {"command": f"sudo env tee {link}"})]:
                 with self.subTest(tool=tool, ti=ti, session="other project"):
                     self.assertEqual(self.run_guard(tool, ti, self.proj)[0], "deny")
+        os.makedirs(f"{h}/.claude/bin")  # as after install.sh (Bash paths count once their folder exists)
         # their neighbours are unchanged, also from a ~/.dotfiles session: the webhook, the approved-dirs list, the
         # live hooks and settings, and re-pointing a link are all outside the project
         for tool, ti in [("Write", {"file_path": f"{h}/.config/claude-alerts/slack_webhook"}),
@@ -578,7 +579,9 @@ class DirGuard(unittest.TestCase):
                          ("Write", {"file_path": f"{h}/.claude/approved-dirs"}),
                          ("Write", {"file_path": f"{h}/.claude/settings.json"}),
                          ("Write", {"file_path": f"{h}/.claude/hooks/dir-guard.py"}),
-                         ("Write", {"file_path": f"{h}/.claude/skills/new/SKILL.md"})]:
+                         ("Write", {"file_path": f"{h}/.claude/skills/new/SKILL.md"}),
+                         ("Write", {"file_path": f"{h}/.claude/bin/claude-install"}),
+                         ("Bash", {"command": f"cp x {h}/.claude/bin/claude-install"})]:
             with self.subTest(tool=tool, ti=ti, session="dotfiles"):
                 self.assertEqual(self.run_guard(tool, ti, self.dot)[0], "deny")
 
@@ -948,6 +951,83 @@ class SessionStart(unittest.TestCase):
         self.assertEqual(r.stderr, "")
 
 
+class InstallVerified(unittest.TestCase):
+    """claude/install-verified.py (~/.claude/bin/claude-install): installs only when install.sh and claude/ match
+    what is pushed. The GitHub call is replaced; everything else runs for real."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("install_verified", os.path.join(CLAUDE, "install-verified.py"))
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for rel, text in (("install.sh", "echo hi\n"), ("claude/CLAUDE.md", "rules\n"),
+                          ("claude/hooks/dir-guard.py", "x = 1\n")):
+            os.makedirs(os.path.dirname(os.path.join(self.root, rel)), exist_ok=True)
+            with open(os.path.join(self.root, rel), "w") as f:
+                f.write(text)
+        self.pushed = self.m.local_files(self.root)
+
+    def test_hash_matches_git(self):
+        path = os.path.join(self.root, "claude", "CLAUDE.md")
+        git = subprocess.run(["git", "hash-object", "--no-filters", path], capture_output=True, text=True,
+                             cwd=self.root).stdout.strip()
+        self.assertEqual(self.pushed["claude/CLAUDE.md"], git)
+
+    def test_differences(self):
+        self.assertEqual(self.m.differences(self.pushed, self.m.local_files(self.root)), [])
+        with open(os.path.join(self.root, "claude", "hooks", "dir-guard.py"), "a") as f:
+            f.write("weaker = True\n")
+        os.makedirs(os.path.join(self.root, "claude", "skills", "new"))
+        open(os.path.join(self.root, "claude", "skills", "new", "SKILL.md"), "w").close()
+        os.remove(os.path.join(self.root, "claude", "CLAUDE.md"))
+        os.symlink("/etc/hosts", os.path.join(self.root, "claude", "linked.md"))
+        os.makedirs(os.path.join(self.root, "elsewhere", "evil"))
+        os.symlink(os.path.join(self.root, "elsewhere", "evil"), os.path.join(self.root, "claude", "skills", "evil"))
+        os.makedirs(os.path.join(self.root, "claude", "hooks", "__pycache__"))
+        open(os.path.join(self.root, "claude", "hooks", "__pycache__", "x.pyc"), "w").close()
+        self.assertEqual(self.m.differences(self.pushed, self.m.local_files(self.root)), [
+            "claude/CLAUDE.md: pushed but missing here",
+            "claude/hooks/dir-guard.py: differs from the pushed version",
+            "claude/linked.md: not pushed",
+            "claude/skills/evil: not pushed",
+            "claude/skills/new/SKILL.md: not pushed"])
+
+    def run_main(self, pushed):
+        calls = []
+        self.m.DOTFILES = self.root
+        self.m.pushed_files = pushed
+        self.m.subprocess = type("S", (), {"run": staticmethod(
+            lambda args: calls.append(args) or type("R", (), {"returncode": 0})())})
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self.m.main()
+        return code, calls, err.getvalue()
+
+    def test_installs_only_what_is_pushed(self):
+        code, calls, _ = self.run_main(lambda: dict(self.pushed))
+        self.assertEqual((code, calls), (0, [["bash", os.path.join(self.root, "install.sh"), "--claude-only"]]))
+        changed = dict(self.pushed, **{"install.sh": "0" * 40})
+        code, calls, err = self.run_main(lambda: changed)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("install.sh: differs from the pushed version", err)
+
+    def test_no_github_no_install(self):
+        def fail():
+            raise OSError("offline")
+        code, calls, err = self.run_main(fail)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("nothing installed", err)
+
+    def test_repo_slug_is_fixed(self):
+        text = read(os.path.join(CLAUDE, "install-verified.py"))
+        self.assertIn('REPO_SLUG = "yevgenykuz/.dotfiles"', text)
+        code = text.split('"""', 2)[2]
+        self.assertNotIn('"git"', code)  # never runs git in the repo, whose refs and config a session can change
+        self.assertNotIn("'git'", code)
+
+
 class UsageReport(unittest.TestCase):
     """scripts/claude-usage-report against a fake $HOME with made-up session logs, retros and notify.sh."""
     SCRIPT = os.path.join(REPO, "scripts", "claude-usage-report")
@@ -1138,6 +1218,10 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "retro", "SKILL.md")))
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "my-writing", "SKILL.md")))
         self.assertTrue(os.access(os.path.join(home, ".claude", "hooks", "session-start.py"), os.X_OK))
+        self.assertTrue(os.access(os.path.join(home, ".claude", "bin", "claude-install"), os.X_OK))
+        self.assertIn("~/.claude/bin/claude-install", settings["sandbox"]["excludedCommands"])
+        self.assertIn("Bash(~/.claude/bin/claude-install)", settings["permissions"]["allow"])
+        self.assertTrue(settings["sandbox"]["allowUnsandboxedCommands"] is False)
         self.assertEqual(sorted(h["matcher"] for h in settings["hooks"]["SessionStart"]),
                          ["clear", "compact", "startup"])
         plist = os.path.join(home, "Library", "LaunchAgents", "local.dotfiles.claude-usage-report.plist")

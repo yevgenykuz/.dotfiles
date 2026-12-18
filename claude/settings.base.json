@@ -22,7 +22,8 @@
     "disableBypassPermissionsMode": "disable",
     "allow": [
       "Bash(brain-sync)",
-      "Bash(brain-sync *)"
+      "Bash(brain-sync *)",
+      "Bash(~/.claude/bin/claude-install)"
     ],
     "deny": [
       "Read(~/.ssh/**)",
@@ -69,11 +70,11 @@
     ]
   },
   "sandbox": {
-    "_comment": "Starter OS sandbox for Bash (Seatbelt on macOS, bubblewrap+socat on Linux/WSL2, installed by install.sh). Confines what commands and everything they start can write (project, temp, the build caches below) and reach on the network (allowedDomains; other hosts prompt, or go to the classifier in auto mode). Reads are NOT confined beyond hidden credential folders: dir-guard stays the folder boundary. allowLocalBinding lets commands listen on and reach localhost (Gradle's file-lock socket, hugo server); outbound traffic stays on the allowlist. Java and Go can't download through the sandbox proxy (Java ignores it; Go on macOS can't verify TLS), so builds run offline and the user runs downloads with `!`. sandbox.filesystem.allowRead is in _remove: an earlier version opened public GnuPG files, which gpg can't use read-only. No unsandboxed retries; the excluded commands below run outside it (GPG signing and verify-commit, which need ~/.gnupg; keychain-backed gh credentials; docker; brain-sync, which commits and pushes the private brain vault signed from any folder) and still pass risk-guard and the permission rules. Docs: https://code.claude.com/docs/en/sandboxing",
+    "_comment": "Starter OS sandbox for Bash (Seatbelt on macOS, bubblewrap+socat on Linux/WSL2, installed by install.sh). Confines what commands and everything they start can write (project, temp, the build caches below) and reach on the network (allowedDomains; other hosts prompt, or go to the classifier in auto mode). Reads are NOT confined beyond hidden credential folders: dir-guard stays the folder boundary. allowLocalBinding lets commands listen on and reach localhost (Gradle's file-lock socket, hugo server); outbound traffic stays on the allowlist. Java and Go can't download through the sandbox proxy (Java ignores it; Go on macOS can't verify TLS), so builds run offline and the user runs downloads with `!`. sandbox.filesystem.allowRead is in _remove: an earlier version opened public GnuPG files, which gpg can't use read-only. No unsandboxed retries; the excluded commands below run outside it (GPG signing and verify-commit, which need ~/.gnupg; keychain-backed gh credentials; docker; brain-sync, which commits and pushes the private brain vault signed from any folder; ~/.claude/bin/claude-install, which re-applies this config only when install.sh and claude/ match what is pushed to GitHub) and still pass risk-guard and the permission rules. Docs: https://code.claude.com/docs/en/sandboxing",
     "enabled": true,
     "failIfUnavailable": false,
     "allowUnsandboxedCommands": false,
-    "excludedCommands": ["git commit *", "git push *", "git tag *", "git verify-commit *", "gh *", "docker *", "brain-sync", "brain-sync *"],
+    "excludedCommands": ["git commit *", "git push *", "git tag *", "git verify-commit *", "gh *", "docker *", "brain-sync", "brain-sync *", "~/.claude/bin/claude-install"],
     "filesystem": {
       "allowWrite": [
         "~/.m2/repository",
