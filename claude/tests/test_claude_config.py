@@ -811,13 +811,14 @@ class Notify(unittest.TestCase):
         os.makedirs(self.bin)
         self.log = os.path.join(self.home, "curl.log")
         with open(os.path.join(self.bin, "curl"), "w") as f:  # a fake curl: records its arguments and stdin
-            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.log}.args"\ncat > "{self.log}.stdin"\n')
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.log}.args"\ncat > "{self.log}.stdin"\n'
+                    'printf "%s" "${FAKE_HTTP:-200}"\n')  # the status Slack answers, for -w '%{http_code}'
         os.chmod(os.path.join(self.bin, "curl"), 0o755)
 
-    def notify(self, webhook, *args, stdin=""):
+    def notify(self, webhook, *args, stdin="", http="200"):
         with open(os.path.join(self.home, ".config", "claude-alerts", "slack_webhook"), "w") as f:
             f.write("# comment line\n" + webhook + "\n")
-        env = dict(os.environ, HOME=self.home, PATH=self.bin + os.pathsep + os.environ["PATH"])
+        env = dict(os.environ, HOME=self.home, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE_HTTP=http)
         return subprocess.run(["bash", os.path.join(CLAUDE, "alerts", "notify.sh"), *args], env=env, input=stdin,
                               capture_output=True, text=True, cwd=self.home)
 
@@ -834,6 +835,17 @@ class Notify(unittest.TestCase):
         r = self.notify(self.URL, "--as", "claude usage", "line one\nline two")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('"[claude usage] line one\\nline two"', read(self.log + ".args"))
+
+    def test_slack_error_reported(self):
+        # a revoked webhook (Slack answers 404) fails by hand or from a script, never names the URL;
+        # as a hook it still exits 0 so a session isn't disturbed
+        r = self.notify(self.URL, "--as", "claude usage", "report", http="404")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("HTTP 404", r.stderr)
+        self.assertNotIn("secret", r.stderr + r.stdout)
+        r = self.notify(self.URL, "--hook", stdin="{}", http="404")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("HTTP 404", r.stderr)
 
     def test_bad_url_refused(self):
         r = self.notify('https://webhook.example/x"\nurl = "https://evil.example', "hi")

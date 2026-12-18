@@ -34,5 +34,12 @@ else
   msg="[$(basename "$PWD")] ${1:-Claude Code needs your attention}"
 fi
 payload="$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1][:1500]}))' "$msg")"
-printf 'url = "%s"\n' "$url" |
-  curl -sS -o /dev/null --max-time 10 -X POST -H 'Content-type: application/json' --data "$payload" -K - || true
+# Slack answers 200 when it took the message; anything else (404/410: webhook revoked) is reported, never the URL.
+# As a hook it still exits 0, so a Slack problem never gets in a session's way; by hand or from a script it exits 1.
+code="$(printf 'url = "%s"\n' "$url" |
+  curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-type: application/json' \
+    --data "$payload" -K -)" || code="${code:-000}"
+if [ "$code" != "200" ]; then
+  echo "notify.sh: Slack did not take the message (HTTP $code); check ~/.config/claude-alerts/slack_webhook" >&2
+  [ "${1:-}" = "--hook" ] || exit 1
+fi
