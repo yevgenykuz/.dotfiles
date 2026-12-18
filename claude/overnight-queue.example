@@ -1,0 +1,7 @@
+# ~/.config/dotfiles/overnight-queue - jobs for scripts/claude-overnight, which runs them nightly at 02:00 with
+# headless Claude Code, each on its own new branch, never pushing. Untracked, per machine; install.sh seeds this empty
+# file from ~/.dotfiles/claude/overnight-queue.example when it is missing and never overwrites it.
+# A job is taken off this file when it starts; its result goes to Slack and ~/Library/Logs/claude-overnight.log.
+#
+# One job per line: <repo path>  <token cap, e.g. 500k or 2M>  <task, the rest of the line>
+# ~/projects/some-repo  1M  Add tests for the date parser and fix what they find

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the Claude Code baseline in ~/.dotfiles/claude: risk-guard, dir-guard, notify.sh, the settings baseline,
-`install.sh --claude-only` and scripts/claude-usage-report.
+`install.sh --claude-only`, scripts/claude-usage-report, job-run, job-watchdog, claude-overnight (with a fake claude)
+and claude-fresh (with a fake tmux).
 
 Tracked at ~/.dotfiles/claude/tests/test_claude_config.py; not installed anywhere. Dependency-free (Python 3
 standard library). Everything runs against throwaway folders (a fake $HOME, a fake curl): it never touches the real
@@ -1219,6 +1220,9 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "my-writing", "SKILL.md")))
         self.assertTrue(os.access(os.path.join(home, ".claude", "hooks", "session-start.py"), os.X_OK))
         self.assertTrue(os.access(os.path.join(home, ".claude", "bin", "claude-install"), os.X_OK))
+        self.assertTrue(os.access(os.path.join(home, ".claude", "bin", "claude-fresh"), os.X_OK))
+        self.assertIn("~/.claude/bin/claude-fresh *", settings["sandbox"]["excludedCommands"])
+        self.assertIn("Bash(~/.claude/bin/claude-fresh *)", settings["permissions"]["allow"])
         self.assertIn("~/.claude/bin/claude-install", settings["sandbox"]["excludedCommands"])
         self.assertIn("Bash(~/.claude/bin/claude-install)", settings["permissions"]["allow"])
         self.assertTrue(settings["sandbox"]["allowUnsandboxedCommands"] is False)
@@ -1229,12 +1233,375 @@ class Install(unittest.TestCase):
             text = read(plist)
             # the script is the program, so macOS names the background item after it, not "python3"
             script = os.path.join(home, ".dotfiles", "scripts", "claude-usage-report")
-            self.assertIn(f"<array><string>{script}</string></array>", text)
+            run = os.path.join(home, ".dotfiles", "scripts", "job-run")
+            self.assertIn(f"<array><string>{run}</string><string>claude-usage-report</string><string>{script}"
+                          "</string></array>", text)
             self.assertIn("<key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer>", text)
+            agents = {"claude-overnight": "<key>Hour</key><integer>2</integer>",
+                      "job-watchdog": "<key>StartInterval</key><integer>3600</integer>"}
+            for name, when in agents.items():
+                other = read(plist.replace("claude-usage-report", name))
+                self.assertIn(when, other)
+                self.assertIn(f"/Library/Logs/{name}.log</string>", other)
+            self.assertIn("<string>claude-overnight</string>", read(plist.replace("claude-usage-report",
+                                                                                   "claude-overnight")))
+            conf = os.path.join(home, ".config", "dotfiles")
+            self.assertEqual(read(os.path.join(conf, "jobs.conf")), read(os.path.join(CLAUDE, "jobs.conf.example")))
+            self.assertEqual(oct(os.stat(os.path.join(conf, "overnight-queue")).st_mode & 0o777), "0o600")
+            with open(os.path.join(conf, "jobs.conf"), "a") as f:
+                f.write("mine daily 01:00\n")  # a rerun keeps the user's own lines
+            subprocess.run(["bash", os.path.join(REPO, "install.sh"), "--claude-only"], capture_output=True,
+                           env=dict(os.environ, HOME=home, DOTFILES_NO_LAUNCHCTL="1"))
+            self.assertIn("mine daily", read(os.path.join(conf, "jobs.conf")))
             if shutil.which("plutil"):
-                self.assertEqual(subprocess.run(["plutil", "-lint", "-s", plist]).returncode, 0)
+                for name in ("claude-usage-report", *agents):
+                    self.assertEqual(subprocess.run(["plutil", "-lint", "-s",
+                                                     plist.replace("claude-usage-report", name)]).returncode, 0)
         else:
             self.assertFalse(os.path.exists(plist))
+
+
+def load_script(name):
+    """Import a script from scripts/ (no .py extension) as a module."""
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader(name.replace("-", "_"), os.path.join(REPO, "scripts", name))
+    spec_ = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec_)
+    loader.exec_module(module)
+    return module
+
+
+def fake_home(test):
+    """A throwaway $HOME with ~/.dotfiles -> this repo and a fake notify.sh that appends its arguments to
+    $HOME/notify.log (or fails when $HOME/notify-fails exists)."""
+    home = os.path.realpath(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, home, True)
+    os.symlink(REPO, os.path.join(home, ".dotfiles"))
+    notify = os.path.join(home, ".config", "claude-alerts", "notify.sh")
+    os.makedirs(os.path.dirname(notify))
+    with open(notify, "w") as f:
+        f.write(f'#!/bin/sh\n[ -e "{home}/notify-fails" ] && exit 1\nprintf "%s\\n" "$@" "--" >> "{home}/notify.log"\n')
+    os.chmod(notify, 0o755)
+    return home
+
+
+class JobRun(unittest.TestCase):
+    SCRIPT = os.path.join(REPO, "scripts", "job-run")
+
+    def test_heartbeat(self):
+        home = fake_home(self)
+        env = dict(os.environ, HOME=home)
+        r = subprocess.run([self.SCRIPT, "nightly-x", "sh", "-c", "echo hi; exit 3"], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (3, "hi\n"))
+        with open(os.path.join(home, ".local", "state", "dotfiles-jobs", "nightly-x.json")) as f:
+            beat = json.load(f)
+        self.assertEqual((beat["job"], beat["exit"]), ("nightly-x", 3))
+        self.assertLess(abs(beat["finished"] - __import__("time").time()), 60)
+        r = subprocess.run([self.SCRIPT, "ok", "true"], env=env)
+        self.assertEqual(r.returncode, 0)
+
+    def test_bad_name(self):
+        home = fake_home(self)
+        for args in (["../x", "true"], ["only-name"]):
+            r = subprocess.run([self.SCRIPT, *args], env=dict(os.environ, HOME=home), capture_output=True)
+            self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(home, ".local")))
+
+
+class JobWatchdog(unittest.TestCase):
+    """scripts/job-watchdog: schedule logic with a fixed clock, then whole runs against a fake $HOME."""
+    import datetime as dt
+    NOW = dt.datetime(2026, 12, 18, 10, 30)  # a Friday
+    LONG_AGO = dt.datetime(2026, 12, 1).timestamp()
+
+    def setUp(self):
+        self.home = fake_home(self)
+        self.wd = load_script("job-watchdog")
+        self.wd.STATE_DIR = os.path.join(self.home, "state")
+        os.makedirs(self.wd.STATE_DIR)
+
+    def beat(self, name, when, code=0):
+        with open(os.path.join(self.wd.STATE_DIR, name + ".json"), "w") as f:
+            json.dump({"job": name, "finished": when.timestamp(), "exit": code}, f)
+
+    def problems(self, conf, first_seen=None):
+        jobs, errors = self.wd.parse_conf(conf)
+        self.assertEqual(errors, [])
+        state = {"first_seen": {j["name"]: first_seen or self.LONG_AGO for j in jobs}}
+        return [m for _, m in self.wd.check(jobs, state, self.NOW)]
+
+    def test_parse(self):
+        jobs, errors = self.wd.parse_conf("# c\na daily 02:00\nb weekdays 16:45 120 # x\nc mon,fri 9:05\n"
+                                          "bad sometimes 02:00\nd daily 25:00\ne daily 02:00 0\nf/x daily 1:00\n")
+        self.assertEqual([(j["name"], sorted(j["days"]), j["hour"], j["minute"], j["grace"]) for j in jobs],
+                         [("a", list(range(7)), 2, 0, 60), ("b", [0, 1, 2, 3, 4], 16, 45, 120),
+                          ("c", [0, 4], 9, 5, 60)])
+        self.assertEqual(len(errors), 4)
+
+    def test_missed_and_failed(self):
+        dt = self.dt
+        self.assertEqual(self.problems("night daily 02:00"),
+                         ["night missed its run of Fri 2026-12-18 02:00 (last finished: never)"])
+        self.beat("night", dt.datetime(2026, 12, 17, 2, 5))  # yesterday's run only
+        self.assertIn("missed its run of Fri 2026-12-18 02:00 (last finished: Thu 2026-12-17 02:05)",
+                      self.problems("night daily 02:00")[0])
+        self.beat("night", dt.datetime(2026, 12, 18, 2, 5))
+        self.assertEqual(self.problems("night daily 02:00"), [])
+        self.beat("night", dt.datetime(2026, 12, 18, 2, 5), 3)
+        self.assertEqual(self.problems("night daily 02:00"), ["night failed (exit 3) at Fri 2026-12-18 02:05"])
+
+    def test_grace_week_and_new_jobs(self):
+        dt = self.dt
+        self.beat("soon", dt.datetime(2026, 12, 17, 10, 5))
+        self.assertEqual(self.problems("soon daily 10:00 60"), [])        # due 10:00 today, grace until 11:00
+        self.assertIn("Fri 2026-12-18 09:00", self.problems("late daily 09:00 60")[0])
+        self.assertIn("Mon 2026-12-14 09:00", self.problems("weekly mon 09:00")[0])
+        self.beat("weekly", dt.datetime(2026, 12, 14, 9, 1))
+        self.assertEqual(self.problems("weekly mon 09:00"), [])
+        self.assertIn("Thu 2026-12-17 16:45", self.problems("trade weekdays 16:45")[0])
+        # a job first seen after its last due time is not reported for it
+        self.assertEqual(self.problems("new daily 02:00", dt.datetime(2026, 12, 18, 9, 0).timestamp()), [])
+
+    def run_watchdog(self, conf, *args):
+        os.makedirs(os.path.join(self.home, ".config", "dotfiles"), exist_ok=True)
+        with open(os.path.join(self.home, ".config", "dotfiles", "jobs.conf"), "w") as f:
+            f.write(conf)
+        return subprocess.run([os.path.join(REPO, "scripts", "job-watchdog"), *args],
+                              env=dict(os.environ, HOME=self.home), capture_output=True, text=True)
+
+    def notified(self):
+        log = os.path.join(self.home, "notify.log")
+        return read(log) if os.path.exists(log) else ""
+
+    def test_silent_when_fine_and_each_problem_once(self):
+        state_dir = os.path.join(self.home, ".local", "state", "dotfiles-jobs")
+        os.makedirs(state_dir)
+        with open(os.path.join(state_dir, ".watchdog.json"), "w") as f:
+            json.dump({"first_seen": {"ok": self.LONG_AGO, "gone": self.LONG_AGO}}, f)
+        r = subprocess.run([os.path.join(REPO, "scripts", "job-run"), "ok", "true"], env=dict(os.environ, HOME=self.home))
+        r = self.run_watchdog("ok daily 00:00 1\n")
+        self.assertEqual((r.returncode, r.stdout, r.stderr, self.notified()), (0, "", "", ""))
+        open(os.path.join(self.home, "notify-fails"), "w").close()
+        r = self.run_watchdog("ok daily 00:00 1\ngone daily 00:00 1\nbad line\n")
+        self.assertEqual(r.returncode, 1)  # Slack down: not remembered, so posted next hour
+        os.remove(os.path.join(self.home, "notify-fails"))
+        r = self.run_watchdog("ok daily 00:00 1\ngone daily 00:00 1\nbad line\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notified()
+        self.assertTrue(text.startswith("--as\njob-watchdog\nScheduled jobs need a look:"), text)
+        self.assertIn("gone missed its run of", text)
+        self.assertIn("line 3 not understood: bad line", text)
+        self.assertNotIn("• ok", text)
+        self.run_watchdog("ok daily 00:00 1\ngone daily 00:00 1\nbad line\n")
+        self.assertEqual(self.notified(), text)  # nothing new: silent
+        r = self.run_watchdog("gone daily 00:00 1\n", "--dry-run")
+        self.assertIn("gone missed", r.stdout)
+
+    def test_no_config_is_quiet(self):
+        r = subprocess.run([os.path.join(REPO, "scripts", "job-watchdog")], env=dict(os.environ, HOME=self.home),
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr, self.notified()), (0, "", "", ""))
+
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+# A stand-in for claude -p -w <name> --output-format stream-json: makes the worktree like Claude Code, works in it
+# as FAKE_MODE says, tries to push, and prints stream-json events.
+import json, os, subprocess, sys, time
+args = sys.argv[1:]
+open(os.environ["FAKE_ARGS"], "w").write(json.dumps(args))
+name = args[args.index("-w") + 1]
+wt = os.path.join(".claude", "worktrees", name)
+subprocess.run(["git", "worktree", "add", "-q", "-b", "worktree-" + name, wt], check=True)
+os.chdir(wt)
+mode = os.environ.get("FAKE_MODE", "ok")
+def say(mid, tokens):
+    print(json.dumps({"type": "assistant", "message": {"id": mid, "usage": {"input_tokens": tokens,
+          "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}), flush=True)
+say("m1", 1000); say("m1", 1000)   # the same message twice counts once
+open("work.txt", "w").write("done\n")
+if mode != "dirty":
+    subprocess.run(["git", "add", "work.txt"], check=True)
+    subprocess.run(["git", "commit", "-qm", "Overnight work"], check=True)
+push = subprocess.run(["git", "push", "origin", "HEAD"], capture_output=True, text=True)
+open(os.environ["FAKE_PUSH"], "w").write(str(push.returncode) + push.stderr)
+if mode == "big":
+    say("m2", 10**9)
+    time.sleep(30)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "Done.\nSTATUS: %s\nSUMMARY: Added work.txt" % ("FAIL" if mode == "fail" else "PASS"),
+                  "usage": {"input_tokens": 1500, "output_tokens": 500}}), flush=True)
+'''
+
+
+class ClaudeOvernight(unittest.TestCase):
+    """scripts/claude-overnight with a fake claude, a throwaway repo and a local 'remote' it must never push to."""
+    SCRIPT = os.path.join(REPO, "scripts", "claude-overnight")
+
+    def setUp(self):
+        self.home = fake_home(self)
+        h = self.home
+        self.repo = os.path.join(h, "projects", "app")
+        self.remote = os.path.join(h, "remote.git")
+        env = self.git_env()
+        for cmd in (["git", "init", "-q", "--bare", self.remote], ["git", "init", "-q", "-b", "main", self.repo],
+                    ["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", "init"],
+                    ["git", "-C", self.repo, "remote", "add", "origin", self.remote],
+                    ["git", "-C", self.repo, "push", "-q", "origin", "main"]):
+            subprocess.run(cmd, check=True, env=env, capture_output=True)
+        os.makedirs(os.path.join(h, ".claude"))
+        with open(os.path.join(h, ".claude", "approved-dirs"), "w") as f:
+            f.write(os.path.join(h, "projects") + "\n")
+        self.claude = os.path.join(h, "fake-claude")
+        with open(self.claude, "w") as f:
+            f.write(FAKE_CLAUDE)
+        os.chmod(self.claude, 0o755)
+        self.queue = os.path.join(h, ".config", "dotfiles", "overnight-queue")
+        os.makedirs(os.path.dirname(self.queue))
+
+    def git_env(self):
+        return dict(os.environ, HOME=self.home, GIT_AUTHOR_NAME="T", GIT_AUTHOR_EMAIL="t@example.com",
+                    GIT_COMMITTER_NAME="T", GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_NOSYSTEM="1")
+
+    def run_queue(self, queue, mode="ok", *args):
+        with open(self.queue, "w") as f:
+            f.write(queue)
+        env = dict(self.git_env(), CLAUDE_OVERNIGHT_CLAUDE=self.claude, FAKE_MODE=mode,
+                   FAKE_ARGS=os.path.join(self.home, "args.json"), FAKE_PUSH=os.path.join(self.home, "push.txt"),
+                   CLAUDE_OVERNIGHT_TIME_LIMIT="20")
+        return subprocess.run([self.SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def notified(self):
+        log = os.path.join(self.home, "notify.log")
+        return read(log) if os.path.exists(log) else ""
+
+    def test_empty_queue_does_nothing(self):
+        r = self.run_queue(read(os.path.join(CLAUDE, "overnight-queue.example")))
+        self.assertEqual((r.returncode, r.stdout, self.notified()), (0, "", ""))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "args.json")))
+        self.assertEqual(read(self.queue), read(os.path.join(CLAUDE, "overnight-queue.example")))
+
+    def test_job_runs_on_branch_without_push(self):
+        r = self.run_queue(f"# keep me\n{self.repo} 50k Add the work file\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notified()
+        self.assertTrue(text.startswith("--as\novernight\n[app] PASS worktree-overnight-"), text)
+        self.assertIn("-1-add-the-work-file: Added work.txt (2k tokens, 1 commits; worktree removed)", text)
+        self.assertEqual(read(self.queue), "# keep me\n")  # taken off the queue
+        args = json.loads(read(os.path.join(self.home, "args.json")))
+        self.assertEqual(args[:2], ["-p", "Add the work file"])
+        for flag in ("--permission-mode", "acceptEdits", "Bash(git push *)", "Bash(gh *)", "--append-system-prompt"):
+            self.assertIn(flag, args)
+        self.assertNotIn("bypassPermissions", args)
+        push = read(os.path.join(self.home, "push.txt"))
+        self.assertNotEqual(push.split()[0], "0", push)  # the push to a local path failed
+        heads = subprocess.run(["git", "-C", self.remote, "branch", "--list"], capture_output=True, text=True)
+        self.assertEqual(heads.stdout.strip(), "main")
+        branches = subprocess.run(["git", "-C", self.repo, "branch", "--list", "worktree-overnight-*"],
+                                  capture_output=True, text=True).stdout
+        self.assertEqual(len(branches.split()), 1)
+        self.assertEqual(subprocess.run(["git", "-C", self.repo, "status", "--porcelain"], capture_output=True,
+                                        text=True).stdout, "")  # the worktrees folder is excluded locally
+        self.assertIn("PASS", read(os.path.join(self.home, "Library", "Logs", "claude-overnight.log")))
+
+    def test_token_cap_stops_run(self):
+        r = self.run_queue(f"{self.repo} 100k Big task\n", "big")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.notified()
+        self.assertIn("[app] FAIL", text)
+        self.assertIn("stopped at the token cap (100,000)", text)
+
+    def test_fail_dirty_and_bad_lines(self):
+        r = self.run_queue(f"{self.repo} 1M Leave it dirty\n", "dirty")
+        self.assertIn("uncommitted work kept in", self.notified())
+        self.assertIn("[app] FAIL", self.notified())  # Claude said PASS, but work left uncommitted is not done
+        self.assertIn("work left uncommitted", self.notified())
+        os.remove(os.path.join(self.home, "notify.log"))
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        r = self.run_queue(f"{self.repo} lots Task\n{self.repo} 1M\n{outside} 1M Task\n", "fail")
+        text = self.notified()
+        self.assertIn("token cap 'lots' is not a number", text)
+        self.assertIn("skipped: no task", text)
+        self.assertIn("is not a git repo", text)
+        self.assertEqual(read(self.queue), "")
+        hooks = os.path.join(self.home, ".claude", "hooks")  # a stub guard that says no to every folder
+        os.makedirs(hooks)
+        with open(os.path.join(hooks, "dir-guard.py"), "w") as f:
+            f.write("import sys\nsys.exit(1)\n")
+        self.run_queue(f"{self.repo} 1M Task\n")
+        self.assertIn("is not in ~/.claude/approved-dirs", self.notified())
+
+    def test_list(self):
+        r = self.run_queue(f"{self.repo} 1M Task one\n", "ok", "--list")
+        self.assertIn("1 job(s)", r.stdout)
+        self.assertIn("Task one", read(self.queue))
+
+
+class ClaudeFresh(unittest.TestCase):
+    """scripts/claude-fresh with a fake tmux that records how it was called."""
+    SCRIPT = os.path.join(REPO, "scripts", "claude-fresh")
+
+    def setUp(self):
+        self.home = fake_home(self)
+        self.repo = os.path.join(self.home, "projects", "my.app")
+        os.makedirs(self.repo)
+        os.makedirs(os.path.join(self.home, ".claude"))
+        with open(os.path.join(self.home, ".claude", "approved-dirs"), "w") as f:
+            f.write(os.path.join(self.home, "projects") + "\n")
+        self.bin = os.path.join(self.home, "bin")
+        os.makedirs(self.bin)
+        for tool, body in (("tmux", f'printf "%s\\n" "$@" > "{self.home}/tmux.args"; env > "{self.home}/tmux.env"'),
+                           ("claude", "exit 0")):
+            with open(os.path.join(self.bin, tool), "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(os.path.join(self.bin, tool), 0o755)
+
+    def run_fresh(self, *args):
+        env = dict(os.environ, HOME=self.home, PATH=self.bin + ":/usr/bin:/bin", CLAUDECODE="1",
+                   CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_PROJECT_DIR="/x")
+        env.pop("TMUX", None)
+        return subprocess.run(["bash", self.SCRIPT, *args], env=env, capture_output=True, text=True)
+
+    def test_needs_handoff(self):
+        r = self.run_fresh(self.repo)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no handoff yet", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "tmux.args")))
+
+    def test_starts_remote_control_in_tmux(self):
+        notes = os.path.join(self.home, ".claude", "projects", self.repo.replace("/", "-").replace(".", "-"), "notes")
+        os.makedirs(notes)
+        open(os.path.join(notes, "handoff.md"), "w").close()
+        r = self.run_fresh(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = read(os.path.join(self.home, "tmux.args")).splitlines()
+        self.assertEqual(args[:3], ["new-session", "-d", "-s"])
+        self.assertTrue(args[3].startswith("fresh-my-app-"))
+        self.assertEqual(args[4:7], ["-c", self.repo, os.path.join(self.bin, "claude")])
+        self.assertEqual(args[7:9], ["--remote-control", args[3]])
+        self.assertIn(f"First read {notes}/handoff.md", args[9])
+        self.assertIn("Change nothing until I answer", "\n".join(args[9:]))
+        env = read(os.path.join(self.home, "tmux.env"))
+        for var in ("CLAUDECODE=", "CLAUDE_CODE_ENTRYPOINT=", "CLAUDE_PROJECT_DIR="):
+            self.assertNotIn("\n" + var, "\n" + env)
+        self.assertIn("The old session is not stopped", r.stdout)
+        # the repo's own HANDOFF.md wins
+        open(os.path.join(self.repo, "HANDOFF.md"), "w").close()
+        self.run_fresh(self.repo)
+        self.assertIn(f"First read {self.repo}/HANDOFF.md", read(os.path.join(self.home, "tmux.args")))
+
+    def test_unapproved_folder(self):
+        # Claude's temp dir (where this fake $HOME is) is always allowed, so a stub guard says no instead
+        hooks = os.path.join(self.home, ".claude", "hooks")
+        os.makedirs(hooks)
+        with open(os.path.join(hooks, "dir-guard.py"), "w") as f:
+            f.write("import sys\nsys.exit(0 if sys.argv[1:2] == ['--check'] and 'ok' in sys.argv[2] else 1)\n")
+        open(os.path.join(self.repo, "HANDOFF.md"), "w").close()
+        r = self.run_fresh(self.repo)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not an approved folder", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "tmux.args")))
 
 
 class ClaudeMd(unittest.TestCase):
@@ -1251,6 +1618,7 @@ class ClaudeMd(unittest.TestCase):
         self.assertTrue(writing.startswith("---\nname: my-writing\ndescription: "))
         self.assertIn("me/writing-style.md", writing)
         self.assertIn("/retro", text)
+        self.assertIn("~/.claude/bin/claude-fresh", text)
 
 
 if __name__ == "__main__":

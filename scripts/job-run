@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# job-run - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc); public, no personal data.
+# What it is for: the heartbeat half of the job watchdog (scripts/job-watchdog). A scheduled job runs through it,
+# and when the job finishes it writes the finish time and exit status to
+# ~/.local/state/dotfiles-jobs/<name>.json, which job-watchdog checks against ~/.config/dotfiles/jobs.conf.
+#   job-run <name> <command> [args...]
+# A LaunchAgent puts it first in ProgramArguments: install.sh does this for its own agents; another project's
+# agent adds "$HOME/.dotfiles/scripts/job-run", "<name>" in front of its program. Exits with the job's status.
+set -uo pipefail
+if [ $# -lt 2 ] || ! [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "usage: job-run <name: letters, digits, . _ -> <command> [args...]" >&2
+  exit 2
+fi
+name="$1"; shift
+"$@"
+rc=$?
+dir="$HOME/.local/state/dotfiles-jobs"
+mkdir -p "$dir"
+# written to a temp file and renamed, so the watchdog never reads half a heartbeat
+printf '{"job": "%s", "finished": %s, "exit": %s}\n' "$name" "$(date +%s)" "$rc" > "$dir/.$name.tmp" &&
+  mv -f "$dir/.$name.tmp" "$dir/$name.json"
+exit "$rc"

@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""claude-overnight - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc); public, no personal data.
+
+What it is for: unattended Claude Code work while you sleep. It takes the jobs in ~/.config/dotfiles/overnight-queue
+(untracked, seeded empty by install.sh from claude/overnight-queue.example) and runs each one with headless Claude
+Code (claude -p) on a new branch, then posts the result to Slack through ~/.config/claude-alerts/notify.sh.
+On macOS a LaunchAgent written by install.sh (local.dotfiles.claude-overnight) runs it nightly at 02:00 through
+scripts/job-run, which writes the watchdog heartbeat. An empty queue does nothing.
+
+Queue file, one job per line (# starts a comment line):
+    <repo path>  <token cap>  <task, the rest of the line>
+  e.g.  ~/projects/todo-app  2000000  Add tests for the date parser and fix what they find
+  The token cap counts input, output and cache tokens as claude-usage-report does (k and M suffixes work); the run is
+  stopped when it is reached. A job is taken off the queue when it starts, so it never runs twice.
+
+Each job:
+  - repo must be a git repo in ~/.claude/approved-dirs (dir-guard would block Claude anywhere else);
+  - claude -w overnight-<date>-<n>-<words>: Claude Code makes a git worktree on a new branch under
+    <repo>/.claude/worktrees/, so your checkout and any open session in it are not touched; the worktree is removed
+    afterwards unless it holds uncommitted work (the branch stays);
+  - claude -p in that worktree with your normal settings and hooks (dir-guard, risk-guard, sandbox), the repo's
+    CLAUDE.md and its Permissions block, edits accepted, nothing else pre-approved, the token cap and a time limit;
+  - no pushes, ever: git push and gh are disallowed tools, and Claude's git runs with every push URL rewritten to
+    an invalid one (pushInsteadOf), so a push fails even if a rule misses it. This script never pushes;
+  - result (branch, summary, PASS/FAIL, tokens, commits) to Slack and to ~/Library/Logs/claude-overnight.log; the
+    full stream of each run to ~/.local/state/claude-overnight/<branch>.jsonl.
+
+  claude-overnight             run the queue
+  claude-overnight --list      show the queue without running it
+Python 3 standard library only.
+"""
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+
+HOME = os.path.expanduser("~")
+QUEUE = os.path.join(HOME, ".config", "dotfiles", "overnight-queue")
+LOG = os.path.join(HOME, "Library", "Logs", "claude-overnight.log")
+RUNS = os.path.join(HOME, ".local", "state", "claude-overnight")
+NOTIFY = os.path.join(HOME, ".config", "claude-alerts", "notify.sh")
+CLAUDE = os.environ.get("CLAUDE_OVERNIGHT_CLAUDE") or shutil.which("claude") or os.path.join(HOME, ".local/bin/claude")
+TIME_LIMIT = int(os.environ.get("CLAUDE_OVERNIGHT_TIME_LIMIT", 3 * 3600))  # seconds per job
+# Every push URL becomes an invalid one for Claude's git: GIT_CONFIG_* adds config without touching any file.
+NO_PUSH = ["https://", "http://", "ssh://", "git@", "git://", "file://", "/", "~", "."]
+RULES = """You are running unattended overnight, on a new branch in a git worktree; nobody can answer questions.
+Follow this repository's CLAUDE.md, including its Permissions block: do only what it allows without asking; skip
+anything it lists under "Ask first" or "Never" and say so in your summary. Never push, never open PRs or issues,
+never install or download anything. Commit your work on this branch (signed, as the repo's rules say).
+Run the tests that cover your change. End your last message with exactly two lines:
+STATUS: PASS or STATUS: FAIL (FAIL if the task is not done or tests fail)
+SUMMARY: one sentence on what you did"""
+
+
+def parse_cap(text):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmM]?)", text)
+    if not m:
+        raise ValueError(text)
+    return int(float(m.group(1)) * {"": 1, "k": 1e3, "m": 1e6}[m.group(2).lower()])
+
+
+def read_queue():
+    """Return (lines, jobs): all lines of the queue file, and (index, repo, cap, task) for each job line."""
+    try:
+        with open(QUEUE) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return [], []
+    jobs = []
+    for i, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split(None, 2)
+        jobs.append((i, *(parts + ["", ""])[:3]))
+    return lines, jobs
+
+
+def take_off_queue(index):
+    """Remove one line from the queue file (re-read, so lines added meanwhile stay)."""
+    lines, _ = read_queue()
+    if index < len(lines):
+        del lines[index]
+    tmp = QUEUE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines) + ("\n" if lines else ""))
+    os.replace(tmp, QUEUE)
+
+
+def git(repo, *args, check=True):
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:2])}: {r.stderr.strip()[:200]}")
+    return r.stdout.strip()
+
+
+def approved(path):
+    guard = os.path.join(HOME, ".claude", "hooks", "dir-guard.py")
+    if not os.path.isfile(guard):
+        guard = os.path.join(HOME, ".dotfiles", "claude", "hooks", "dir-guard.py")
+    return subprocess.run([sys.executable, guard, "--check", path], capture_output=True).returncode == 0
+
+
+def usage_total(usage):
+    return sum(usage.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                           "cache_creation_input_tokens"))
+
+
+def run_claude(repo, name, task, cap, stream_path):
+    """Run claude -p -w <name> in repo; return (result event or None, tokens used, stop reason or '')."""
+    env = dict(os.environ, CLAUDE_OVERNIGHT="1", GIT_TERMINAL_PROMPT="0")
+    env["GIT_CONFIG_COUNT"] = str(len(NO_PUSH))
+    for n, prefix in enumerate(NO_PUSH):
+        env[f"GIT_CONFIG_KEY_{n}"] = "url.no-push-overnight://blocked/.pushInsteadOf"
+        env[f"GIT_CONFIG_VALUE_{n}"] = prefix
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    # -w: Claude Code makes the worktree and branch itself, so its sandbox lets git write that worktree's git dir
+    cmd = [CLAUDE, "-p", task, "-w", name, "--output-format", "stream-json", "--verbose",
+           "--permission-mode", "acceptEdits", "--append-system-prompt", RULES,
+           "--disallowedTools", "Bash(git push:*)", "Bash(git push *)", "Bash(gh:*)", "Bash(gh *)"]
+    proc = subprocess.Popen(cmd, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    stop = {"reason": ""}
+
+    def kill(reason):
+        if not stop["reason"]:
+            stop["reason"] = reason
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    timer = threading.Timer(TIME_LIMIT, kill, [f"stopped at the time limit ({TIME_LIMIT // 60} min)"])
+    timer.start()
+    per_message, result = {}, None
+    with open(stream_path, "w") as out:
+        for line in proc.stdout:
+            out.write(line)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "assistant":
+                msg = event.get("message") or {}
+                per_message[msg.get("id") or len(per_message)] = usage_total(msg.get("usage") or {})
+                if sum(per_message.values()) >= cap:
+                    kill(f"stopped at the token cap ({cap:,})")
+            elif event.get("type") == "result":
+                result = event
+    proc.wait()
+    timer.cancel()
+    tokens = sum(per_message.values())
+    if result and isinstance(result.get("usage"), dict):
+        tokens = max(tokens, usage_total(result["usage"]))
+    return result, tokens, stop["reason"]
+
+
+def slug(task):
+    words = re.findall(r"[a-z0-9]+", task.lower())[:4]
+    return "-".join(words) or "task"
+
+
+def run_job(n, repo, cap_text, task, stamp):
+    """Run one job; return (passed, one-line report)."""
+    repo = os.path.realpath(os.path.expanduser(repo))
+    label = os.path.basename(repo)
+    try:
+        cap = parse_cap(cap_text)
+    except ValueError:
+        return False, f"[{label}] skipped: token cap '{cap_text}' is not a number (queue line: repo cap task)"
+    if not task.strip():
+        return False, f"[{label}] skipped: no task"
+    if not os.path.exists(os.path.join(repo, ".git")):
+        return False, f"[{label}] skipped: {repo} is not a git repo"
+    if not approved(repo):
+        return False, f"[{label}] skipped: {repo} is not in ~/.claude/approved-dirs"
+    name = f"overnight-{stamp}-{n}-{slug(task)}"
+    worktree = os.path.join(repo, ".claude", "worktrees", name)
+    try:
+        # keep the worktrees out of the repo's own git status, locally (never a tracked .gitignore change)
+        exclude = os.path.join(repo, git(repo, "rev-parse", "--git-common-dir"), "info", "exclude")
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        if "/.claude/worktrees/" not in (open(exclude).read() if os.path.exists(exclude) else ""):
+            with open(exclude, "a") as f:
+                f.write("\n/.claude/worktrees/\n")
+    except (RuntimeError, OSError) as e:
+        return False, f"[{label}] skipped: {e}"
+    os.makedirs(RUNS, exist_ok=True)
+    result, tokens, stopped = run_claude(repo, name, task, cap, os.path.join(RUNS, name + ".jsonl"))
+    text = (result or {}).get("result") or ""
+    status = re.findall(r"^STATUS:\s*(PASS|FAIL)\b", text, re.M)
+    summary = (re.findall(r"^SUMMARY:\s*(.+)$", text, re.M) or [""])[-1].strip()
+    if stopped:
+        why = stopped
+    elif not result:
+        why = "claude gave no result"
+    else:
+        why = "error: " + str(result.get("subtype")) if result.get("is_error") else ""
+    if os.path.isdir(worktree):
+        branch = git(worktree, "rev-parse", "--abbrev-ref", "HEAD", check=False) or "?"
+        # commits only this branch has: not on any other branch or remote branch
+        commits = len(git(repo, "rev-list", branch, "--not", f"--exclude={branch}", "--branches",
+                          "--remotes", check=False).split())
+        if git(worktree, "status", "--porcelain", check=False):
+            where = f"uncommitted work kept in {worktree}"
+            why = why or "work left uncommitted"
+        else:
+            git(repo, "worktree", "remove", "--force", worktree, check=False)
+            where = "worktree removed"
+    else:
+        branch, commits, where = "no branch", 0, "no worktree"
+    passed = not why and status[-1:] == ["PASS"]
+    report = (f"[{label}] {'PASS' if passed else 'FAIL'} {branch}: {summary or 'no summary'}"
+              f" ({tokens / 1000:,.0f}k tokens, {commits} commits; {why + '; ' if why else ''}{where})")
+    return passed, report
+
+
+def log(line):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(f"{dt.datetime.now().isoformat(timespec='seconds')} {line}\n")
+
+
+def notify(text):
+    if not os.access(NOTIFY, os.X_OK):
+        print("claude-overnight: no notify.sh; run install.sh --claude-only", file=sys.stderr)
+        return False
+    return subprocess.run([NOTIFY, "--as", "overnight", text]).returncode == 0
+
+
+def main():
+    _, jobs = read_queue()
+    if "--list" in sys.argv[1:]:
+        for _, *job in jobs:
+            print("  ".join(job))
+        print(f"{len(jobs)} job(s) in {QUEUE}")
+        return 0
+    stamp = dt.datetime.now().strftime("%Y%m%d")
+    failed = 0
+    for n in range(1, len(jobs) + 1):
+        _, jobs_now = read_queue()  # the first job line is always the next one
+        if not jobs_now:
+            break
+        index, repo, cap, task = jobs_now[0]
+        take_off_queue(index)
+        log(f"start [{repo}] cap {cap}: {task}")
+        _, report = run_job(n, repo, cap, task, stamp)
+        log(report)
+        if not notify(report):
+            failed += 1
+    # a failed task is reported on Slack above; only a report that did not get out fails the run (and so the
+    # watchdog heartbeat), so one failure is not posted twice
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -26,6 +26,10 @@ dotfiles-guide --retire-secrets   # mark leftover-secret findings you revoked (s
 dotfiles-guide --redact-revoked   # replace those revoked values in history/transcripts in place (asks; no backup)
 brain-sync -m "Subject" [-m "- body"] | -F <file>   # commit + push Claude's brain vault (used by Claude, any folder)
 claude-usage-report [--dry-run] [--days N]   # tokens per project + the week's retros, to Slack (macOS LaunchAgent: Mondays 09:00)
+job-run <name> <cmd...>       # run a scheduled job and write its heartbeat (~/.local/state/dotfiles-jobs/<name>.json)
+job-watchdog [--dry-run]      # hourly LaunchAgent: Slack only when a job in ~/.config/dotfiles/jobs.conf missed its time or failed
+claude-overnight [--list]     # nightly 02:00 LaunchAgent: ~/.config/dotfiles/overnight-queue jobs via claude -p, own branch, no push
+claude-fresh <repo>           # new Remote Control session in tmux that reads the handoff first (Claude runs ~/.claude/bin/claude-fresh)
 secret-scan --range <revs> | --staged | --files <path>... | --list <path>... | --redact-retired <file>...   # the pattern scanner behind the git hooks
 claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
 ```
@@ -74,8 +78,11 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   `hooks/dir-guard.py`, `hooks/risk-guard.py` and `hooks/session-start.py` (a short orientation on SessionStart) are *copied* (so editing them here doesn't change the live
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
-  matcher, `_`-prefixed keys are merge directives); on macOS it also writes and loads the usage-report LaunchAgent
-  (`install_usage_report_agent`; `DOTFILES_NO_LAUNCHCTL=1` skips loading). It copies `claude/install-verified.py` to
+  matcher, `_`-prefixed keys are merge directives); on macOS it also writes and loads the LaunchAgents for the usage
+  report, the overnight queue and the job watchdog, each job wrapped in `scripts/job-run` for its heartbeat
+  (`install_launch_agents`; `DOTFILES_NO_LAUNCHCTL=1` skips loading), and seeds `~/.config/dotfiles/jobs.conf` and
+  `overnight-queue` from `claude/*.example` when missing. It also copies `scripts/claude-fresh` to
+  `~/.claude/bin/claude-fresh` (sandbox-excluded and allowed, like claude-install). It copies `claude/install-verified.py` to
   `~/.claude/bin/claude-install`, the one command the sandbox lets Claude run outside it to re-apply this config: it
   asks GitHub's API (never the repo's git, whose refs and config a session can change) for `install.sh` and `claude/**`
   on main and installs nothing unless every file matches, so a guard or settings change goes live only once pushed. `dir-guard.py` is a

@@ -243,6 +243,20 @@ Files
   ``claude-usage-report`` on Mondays at 09:00 - tokens per project over the last 7 days from the local session logs,
   plus the week's retros, posted to Slack through ``notify.sh`` (no Claude tokens; ``--dry-run`` prints it instead).
   Log: ``~/Library/Logs/claude-usage-report.log``
+* ``~/Library/LaunchAgents/local.dotfiles.job-watchdog.plist`` - **generated, macOS**: runs ``job-watchdog`` every
+  hour. Scheduled jobs run through ``job-run <name> <command>``, which writes a heartbeat (finish time, exit status)
+  to ``~/.local/state/dotfiles-jobs/``; the watchdog checks each against its schedule in ``~/.config/dotfiles/jobs.conf``
+  (untracked, seeded from ``claude/jobs.conf.example``) and posts to Slack only when a job missed its time or failed.
+  No Claude. To watch another project's job, put ``~/.dotfiles/scripts/job-run <name>`` in front of its LaunchAgent's
+  program and add a line to ``jobs.conf``
+* ``~/Library/LaunchAgents/local.dotfiles.claude-overnight.plist`` - **generated, macOS**: runs ``claude-overnight``
+  nightly at 02:00: each job in ``~/.config/dotfiles/overnight-queue`` (untracked, empty by default; one line each:
+  repo, token cap, task) runs with headless Claude Code on its own new branch in a worktree, with the repo's
+  permission block and never a push; the result (branch, summary, PASS/FAIL, tokens) goes to Slack and
+  ``~/Library/Logs/claude-overnight.log``. ``claude-overnight --list`` shows the queue
+* ``~/.claude/bin/claude-fresh`` - **copied** from ``scripts/claude-fresh``: ``claude-fresh <repo>`` starts a new
+  Remote Control session in tmux that reads the handoff first, so a session at its context limit can hand over
+  without ``/clear``; Claude may run this copy outside the sandbox (tmux's socket is blocked inside it)
 * ``claude/templates/repo-permissions.md`` - **template, not installed**: the "OK without asking / Ask first / Never"
   block for a repo's own ``CLAUDE.md``; the global ``CLAUDE.md`` tells Claude to follow it
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly

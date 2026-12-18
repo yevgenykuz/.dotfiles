@@ -106,7 +106,7 @@ function install_claude_code() {
 # Claude Code baseline config from ~/.dotfiles/claude (see README.rst, "Claude Code"):
 #   symlinks: global CLAUDE.md, Slack notify script | copy: folder guard hook (so editing the repo copy
 #   doesn't change the live guard until this runs again) | merge: settings.json | templates: machine.md
-#   | macOS: the weekly usage-report LaunchAgent (install_usage_report_agent)
+#   | macOS: LaunchAgents for the usage report, overnight queue and job watchdog (install_launch_agents)
 # Never touches the per-machine secrets/state: slack_webhook, approved-dirs, settings.machine.json.
 function install_claude_config() {
   echo "-----> Configure Claude Code (instructions, settings baseline, Slack alerts, folder guard)"
@@ -135,39 +135,65 @@ function install_claude_config() {
   install -m 755 "$src/hooks/session-start.py" "$dest/hooks/session-start.py"
   mkdir -p "$dest/bin"   # claude-install: lets Claude re-apply this config, but only what is pushed (see the file)
   install -m 755 "$src/install-verified.py" "$dest/bin/claude-install"
+  install -m 755 "$HOME/.dotfiles/scripts/claude-fresh" "$dest/bin/claude-fresh"   # copied, like claude-install
   rm -f "$dest/hooks/install-guard.py"   # replaced by risk-guard.py
   [ -f "$dest/machine.md" ] || install -m 644 "$src/machine.md.example" "$dest/machine.md"
   python3 "$src/merge-settings.py" --base "$src/settings.base.json" \
     --machine "$dest/settings.machine.json" --target "$dest/settings.json"
-  if [[ "$(uname -s)" == *[Dd]arwin* ]]; then install_usage_report_agent; fi
+  if [[ "$(uname -s)" == *[Dd]arwin* ]]; then install_launch_agents; fi
   [ -s "$dest/approved-dirs" ] || echo " NOTE: no approved folders yet - Claude can't use any tool until you \
 run the guided setup (dotfiles-guide) or: claude-approve add <dir>"
 }
 
-# macOS: a user LaunchAgent that runs scripts/claude-usage-report (weekly token use per project + the week's
-# /retro entries, posted to Slack via notify.sh) on Mondays at 09:00 local time; launchd catches up after sleep.
-# The plist is generated here (it holds this machine's paths), never tracked. The script itself is the program
-# (its shebang finds python3 on the plist's PATH), so Login Items & Extensions names it, not "python3". DOTFILES_NO_LAUNCHCTL=1 writes the
-# plist without loading it (the tests use it).
-function install_usage_report_agent() {
-  local label="local.dotfiles.claude-usage-report"
+# macOS: user LaunchAgents for the scheduled jobs. Each job runs through scripts/job-run, which writes the heartbeat
+# that scripts/job-watchdog checks against ~/.config/dotfiles/jobs.conf:
+#   local.dotfiles.claude-usage-report  Mondays 09:00  weekly token use per project + the week's /retro entries
+#   local.dotfiles.claude-overnight     daily 02:00    the overnight Claude queue (~/.config/dotfiles/overnight-queue)
+#   local.dotfiles.job-watchdog         every hour     posts to Slack only when a job missed its time or failed
+# launchd catches up on a calendar job after sleep. The plists are generated here (they hold this machine's paths),
+# never tracked; the two config files are seeded from claude/*.example only when missing (never overwritten).
+# DOTFILES_NO_LAUNCHCTL=1 writes the plists without loading them (the tests use it).
+function install_launch_agents() {
+  local scripts="$HOME/.dotfiles/scripts" conf="$HOME/.config/dotfiles"
+  mkdir -p "$conf"
+  [ -f "$conf/jobs.conf" ] || install -m 644 "$HOME/.dotfiles/claude/jobs.conf.example" "$conf/jobs.conf"
+  [ -f "$conf/overnight-queue" ] ||
+    install -m 600 "$HOME/.dotfiles/claude/overnight-queue.example" "$conf/overnight-queue"
+  local monday='<key>StartCalendarInterval</key>
+  <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>'
+  local nightly='<key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>'
+  write_launch_agent claude-usage-report "weekly Claude Code usage report to Slack" "$monday" \
+    "$scripts/job-run" claude-usage-report "$scripts/claude-usage-report"
+  write_launch_agent claude-overnight "nightly queue of headless Claude Code jobs" "$nightly" \
+    "$scripts/job-run" claude-overnight "$scripts/claude-overnight"
+  write_launch_agent job-watchdog "hourly check that scheduled jobs ran and succeeded" \
+    '<key>StartInterval</key><integer>3600</integer>' "$scripts/job-watchdog"
+}
+
+# write_launch_agent <name> <what it does> <schedule plist keys> <program> [args...]: writes and (re)loads
+# ~/Library/LaunchAgents/local.dotfiles.<name>.plist, logging to ~/Library/Logs/<name>.log. The program is a
+# script whose shebang finds python3/bash on the plist's PATH, so Login Items & Extensions names the script.
+function write_launch_agent() {
+  local name="$1" what="$2" when="$3" label="local.dotfiles.$1" arg args=""
+  shift 3
   local plist="$HOME/Library/LaunchAgents/$label.plist"
+  for arg in "$@"; do args+="<string>$arg</string>"; done
   mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
   cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Written by ~/.dotfiles/install.sh (install_usage_report_agent): weekly Claude Code usage report to Slack. -->
+<!-- Written by ~/.dotfiles/install.sh (install_launch_agents): $what. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key>
-  <array><string>$HOME/.dotfiles/scripts/claude-usage-report</string></array>
+  <array>$args</array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string></dict>
-  <key>StartCalendarInterval</key>
-  <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/claude-usage-report.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/claude-usage-report.log</string>
+  <dict><key>PATH</key><string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string></dict>
+  $when
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/$name.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/$name.log</string>
 </dict>
 </plist>
 EOF
@@ -176,7 +202,7 @@ EOF
   fi
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$plist" \
-    && echo "Weekly Claude usage report scheduled (Mondays 09:00; log: ~/Library/Logs/claude-usage-report.log)" \
+    && echo "Loaded $label ($what; log: ~/Library/Logs/$name.log)" \
     || echo " Could not load $plist; try: launchctl bootstrap gui/$(id -u) $plist"
 }
 

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""job-watchdog - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc); public, no personal data.
+
+What it is for: says on Slack when a scheduled job missed its time or failed, and nothing otherwise. No Claude.
+Each job runs through scripts/job-run, which writes ~/.local/state/dotfiles-jobs/<name>.json (finish time, exit
+status). This script compares those heartbeats with the schedules in ~/.config/dotfiles/jobs.conf (untracked,
+seeded by install.sh from claude/jobs.conf.example) and posts problems through ~/.config/claude-alerts/notify.sh.
+On macOS a LaunchAgent written by install.sh (local.dotfiles.job-watchdog) runs it every hour.
+
+jobs.conf, one job per line (# starts a comment):
+    <name>  <days>  <HH:MM>  [grace minutes, default 60]
+  days: daily, weekdays, or a comma list like mon,wed,fri. The job must have finished within the grace time
+  after each scheduled time. A Mac asleep at that time runs the job when it wakes, so give jobs some grace.
+
+  job-watchdog             check and post problems (each problem once)
+  job-watchdog --dry-run   print problems instead of posting; remembers nothing
+
+A job added to jobs.conf is checked from the first time the watchdog sees it, so a new line does not alert about
+runs before it existed. State (first seen, problems already posted) is in ~/.local/state/dotfiles-jobs/.watchdog.json.
+Python 3 standard library only.
+"""
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config", "dotfiles", "jobs.conf")
+STATE_DIR = os.path.join(HOME, ".local", "state", "dotfiles-jobs")
+STATE = os.path.join(STATE_DIR, ".watchdog.json")
+NOTIFY = os.path.join(HOME, ".config", "claude-alerts", "notify.sh")
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+LOOKBACK_DAYS = 8  # far enough back to find the last run of a weekly job
+
+
+def parse_conf(text):
+    """Return (jobs, errors): jobs as dicts with name, days (set of weekday numbers), hour, minute, grace."""
+    jobs, errors = [], []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].split()
+        if not line:
+            continue
+        try:
+            name, days, time = line[:3]
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or len(line) > 4:
+                raise ValueError
+            if days == "daily":
+                daynums = set(range(7))
+            elif days == "weekdays":
+                daynums = set(range(5))
+            else:
+                daynums = {DAYS.index(d) for d in days.lower().split(",")}
+            hour, minute = (int(x) for x in re.fullmatch(r"(\d{1,2}):(\d{2})", time).groups())
+            grace = int(line[3]) if len(line) == 4 else 60
+            if hour > 23 or minute > 59 or grace < 1:
+                raise ValueError
+        except (ValueError, AttributeError):
+            errors.append(f"jobs.conf line {n} not understood: {raw.strip()}")
+            continue
+        jobs.append({"name": name, "days": daynums, "hour": hour, "minute": minute, "grace": grace})
+    return jobs, errors
+
+
+def last_due(job, now):
+    """The latest scheduled time whose grace period is over by now (local time), or None."""
+    for back in range(LOOKBACK_DAYS):
+        day = (now - dt.timedelta(days=back)).date()
+        if day.weekday() not in job["days"]:
+            continue
+        due = dt.datetime.combine(day, dt.time(job["hour"], job["minute"]))
+        if due + dt.timedelta(minutes=job["grace"]) <= now:
+            return due
+    return None
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def fmt(t):
+    return t.strftime("%a %Y-%m-%d %H:%M")
+
+
+def check(jobs, state, now):
+    """Return a list of (key, message): problems in this check. key identifies one occurrence."""
+    problems = []
+    first_seen = state.setdefault("first_seen", {})
+    for job in jobs:
+        name = job["name"]
+        seen = dt.datetime.fromtimestamp(first_seen.setdefault(name, now.timestamp()))
+        beat = read_json(os.path.join(STATE_DIR, name + ".json"), {})
+        finished = beat.get("finished")
+        last = dt.datetime.fromtimestamp(finished) if isinstance(finished, (int, float)) else None
+        due = last_due(job, now)
+        if due and due >= seen and (last is None or last < due):
+            when = fmt(last) if last else "never"
+            problems.append((f"{name}:missed:{due.isoformat()}",
+                             f"{name} missed its run of {fmt(due)} (last finished: {when})"))
+        elif last and beat.get("exit") != 0:
+            problems.append((f"{name}:failed:{finished}",
+                             f"{name} failed (exit {beat.get('exit')}) at {fmt(last)}"))
+    return problems
+
+
+def main():
+    dry = "--dry-run" in sys.argv[1:]
+    try:
+        with open(CONF) as f:
+            jobs, errors = parse_conf(f.read())
+    except OSError:
+        jobs, errors = [], []  # no config: nothing to watch
+    state = read_json(STATE, {})
+    now = dt.datetime.now()
+    problems = check(jobs, state, now) + [(f"conf:{e}", e) for e in errors]
+    alerted = state.get("alerted", [])
+    new = [(k, m) for k, m in problems if k not in alerted]
+    if dry:
+        for _, m in problems:
+            print(m)
+        return 0
+    if new:
+        text = "Scheduled jobs need a look:\n" + "\n".join("• " + m for _, m in new)
+        if not os.access(NOTIFY, os.X_OK):
+            print("job-watchdog: no notify.sh; run install.sh --claude-only\n" + text, file=sys.stderr)
+            return 1
+        if subprocess.run([NOTIFY, "--as", "job-watchdog", text]).returncode != 0:
+            return 1  # not remembered: posted again next hour
+        state["alerted"] = (alerted + [k for k, _ in new])[-200:]
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

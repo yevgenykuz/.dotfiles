@@ -1,0 +1,10 @@
+# ~/.config/dotfiles/jobs.conf - the scheduled jobs scripts/job-watchdog checks every hour. Untracked, per machine;
+# install.sh seeds it from ~/.dotfiles/claude/jobs.conf.example when it is missing and never overwrites it.
+# Each job must run through ~/.dotfiles/scripts/job-run <name> ..., which writes its heartbeat when it finishes.
+# The watchdog posts to Slack (notify.sh) only when a job missed its time or failed; it is silent otherwise.
+#
+# <name>             <days: daily | weekdays | mon,tue,...>  <HH:MM local>  [grace minutes, default 60]
+claude-usage-report  mon    09:00  180
+claude-overnight     daily  02:00  360
+# Another project's job, once its LaunchAgent runs through job-run (see the header of scripts/job-run):
+# some-daily-job     weekdays  16:45  120

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# claude-fresh - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc); install.sh also copies it to
+# ~/.claude/bin/claude-fresh, the copy a Claude session may run outside the sandbox (claude/settings.base.json), so
+# editing this file changes nothing live until install.sh --claude-only runs again. Public, no personal data.
+# What it is for: replace a session that has written its handoff with a clean one, without typing /clear.
+#   claude-fresh <repo-path>
+# Starts a new interactive Claude Code session with Remote Control on (it shows up in claude.ai/code and the app)
+# in a detached tmux session, told to read the handoff first: the repo's HANDOFF.md, else notes/handoff.md in the
+# repo's ~/.claude/projects folder. tmux, not launchd: Claude Code's interactive mode needs a terminal, which tmux
+# gives it and keeps after the old session and its terminal are gone; `tmux attach` shows it if needed, and nothing
+# is left to unload afterwards. The old session is not stopped: what to do about it is printed at the end.
+set -euo pipefail
+die() { echo "claude-fresh: $*" >&2; exit 1; }
+[ $# -eq 1 ] || die "usage: claude-fresh <repo-path>"
+repo="$(cd "$1" 2>/dev/null && pwd -P)" || die "not a folder: $1"
+guard="$HOME/.claude/hooks/dir-guard.py"
+[ -f "$guard" ] || guard="$HOME/.dotfiles/claude/hooks/dir-guard.py"
+python3 "$guard" --check "$repo" >/dev/null || die "$repo is not an approved folder (claude-approve check)"
+store="$HOME/.claude/projects/$(printf '%s' "$repo" | sed 's/[^A-Za-z0-9]/-/g')"
+if [ -f "$repo/HANDOFF.md" ]; then handoff="$repo/HANDOFF.md"
+elif [ -f "$store/notes/handoff.md" ]; then handoff="$store/notes/handoff.md"
+else die "no handoff yet ($repo/HANDOFF.md or $store/notes/handoff.md): write it first"
+fi
+command -v tmux >/dev/null || die "tmux is not installed"
+claude="$(command -v claude || echo "$HOME/.local/bin/claude")"
+[ -x "$claude" ] || die "claude is not installed"
+name="$(basename "$repo" | sed 's/[^A-Za-z0-9_-]/-/g; s/^-*//')"
+session="fresh-${name:-repo}-$(date +%m%d-%H%M%S)"
+prompt="Fresh session after a handoff. First read $handoff, then tell me in a few lines where things stand \
+and what is next. Change nothing until I answer: the handoff is context, not approval."
+# Not the old session's environment: a nested-session marker would stop claude, and a tmux server started from
+# here would hand these variables to every later window.
+unset_args=()
+while IFS= read -r var; do unset_args+=(-u "$var"); done < <(compgen -e | grep -E '^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_PROJECT_DIR$)' || true)
+env ${unset_args[@]+"${unset_args[@]}"} tmux new-session -d -s "$session" -c "$repo" \
+  "$claude" --remote-control "$session" "$prompt"
+echo "Started: Claude Code with Remote Control, session '$session' in $repo (tmux; watch it: tmux attach -t $session)."
+echo "It reads $handoff first, then waits for you in claude.ai/code or the Claude app."
+echo "The old session is not stopped: end it with /exit (or Ctrl+D twice) in its terminal, or archive it in"
+echo "claude.ai/code. Left open, it stays idle and spends nothing."
+if [ -n "${TMUX:-}" ]; then
+  old="$(tmux display-message -p '#S' 2>/dev/null || true)"
+  [ -n "$old" ] && echo "It runs in tmux session '$old': tmux kill-session -t '$old' closes it."
+fi
+exit 0

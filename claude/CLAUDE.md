@@ -28,7 +28,8 @@
   <project>/notes/handoff.md), commit, git verify-commit, report the hash.
 - Reports: a few lines, result first.
 - Context: when a task is done or context nears the ~400k window (before autocompact), write the handoff and
-  say so, so a fresh session can take over. If a task truly needs more, stop, say why, and wait for my OK.
+  say so, so a fresh session can take over. After a handoff at that limit, run `~/.claude/bin/claude-fresh
+  <repo>` and stop. If a task truly needs more, stop, say why, and wait for my OK.
 
 ## Commits and PRs
 - Commits and PRs carry only my name, with signed commits. No Claude attribution: no `Co-Authored-By`
