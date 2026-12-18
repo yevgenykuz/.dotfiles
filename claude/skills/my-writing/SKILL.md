@@ -11,8 +11,10 @@ description: Edit text the user will publish (blog posts, LinkedIn posts, websit
 1. Read `<brain>/me/writing-style.md` (the brain is `$CLAUDE_BRAIN_DIR`, else `~/projects/brain`). Its rules
    win over everything below. If the note doesn't exist, say so, apply only the checklist below, and offer to
    save the rules the user states as that note.
-2. Edit the text. Keep the user's meaning, facts, claims and voice; don't add new points or flourishes.
-3. Remove these common AI tells (unless the user's rules say otherwise):
+2. Before drafting or rewriting, ask which tone, every time: give 2 or 3 short example openings of this text in
+   different tones (casual, professional, technical) and let the user pick. Don't assume one from earlier.
+3. Edit the text. Keep the user's meaning, facts, claims and voice; don't add new points or flourishes.
+4. Remove these common AI tells (unless the user's rules say otherwise):
    1. Openers and closers that say nothing: "In today's fast-paced world", "Let's dive in", "In conclusion",
       "I hope this helps", a closing question to drive engagement.
    2. Inflated words: delve, leverage, robust, seamless, unlock, elevate, game-changer, tapestry, landscape,
@@ -22,5 +24,5 @@ description: Edit text the user will publish (blog posts, LinkedIn posts, websit
    4. Formatting: em dashes as the main punctuation, bold scattered through prose, emoji bullets, headings on a
       short post, hashtags beyond what the platform needs.
    5. Hedging and filler: "It's important to note that", "arguably", "a wide range of", "in order to".
-4. Give back the edited text ready to paste, then at most three lines on what changed. If a rule conflicts
+5. Give back the edited text ready to paste, then at most three lines on what changed. If a rule conflicts
    with the text's purpose (a quote, a product name), keep the text and say why.
