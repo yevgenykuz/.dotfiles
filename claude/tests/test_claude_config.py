@@ -517,11 +517,14 @@ class DirGuard(unittest.TestCase):
         with open(self.list, "w") as f:
             f.write(f"{j('projects')}\n{self.dot}\n")
 
-    def run_guard(self, tool, tool_input, project):
+    def run_guard(self, tool, tool_input, project, transcript=None):
         env = dict(os.environ, HOME=self.home, CLAUDE_DIR_GUARD_LIST=self.list, CLAUDE_PROJECT_DIR=project)
         env.pop("CLAUDE_BRAIN_DIR", None)
+        data = {"tool_name": tool, "tool_input": tool_input, "cwd": project}
+        if transcript:
+            data["transcript_path"] = transcript
         r = subprocess.run([sys.executable, DIR_GUARD], capture_output=True, text=True, env=env,
-                           input=json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": project}))
+                           input=json.dumps(data))
         if r.returncode == 2:
             return "deny", r.stderr
         if r.stdout.strip():
@@ -549,6 +552,22 @@ class DirGuard(unittest.TestCase):
                 got, reason = self.run_guard(tool, ti, project)
                 self.assertEqual(got, "ask", reason)
                 self.assertIn("live Claude config", reason)
+
+    def test_project_store_from_transcript(self):
+        # the session's notes under ~/.claude/projects/<project>/ are writable, also for a Remote Control session,
+        # whose transcript sits in <project>/<session>/remote-control/; other projects' folders stay denied
+        p, store = self.proj, os.path.join(self.home, ".claude", "projects", "-app")
+        notes, other_notes = f"{store}/notes/plan.md", os.path.join(self.home, ".claude", "projects", "-other", "n.md")
+        os.makedirs(os.path.dirname(other_notes))  # dir-guard's Bash check counts paths that exist or whose parent does
+        for transcript in (f"{store}/s1.jsonl", f"{store}/s1/remote-control/s1.jsonl"):
+            with self.subTest(transcript=transcript):
+                self.assertEqual(self.run_guard("Write", {"file_path": notes}, p, transcript)[0], "allow")
+                self.assertEqual(self.run_guard("Write", {"file_path": other_notes}, p, transcript)[0], "deny")
+                self.assertEqual(self.run_guard("Bash", {"command": f"touch {other_notes}"}, p, transcript)[0],
+                                 "deny")
+        # a transcript outside ~/.claude/projects is used as before: only its own folder
+        self.assertEqual(self.run_guard("Write", {"file_path": notes}, p, f"{self.home}/elsewhere/s1.jsonl")[0],
+                         "deny")
 
     def test_other_writes_unchanged(self):
         p = self.proj

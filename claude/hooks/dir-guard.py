@@ -65,6 +65,7 @@ DEVICES = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", 
 PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
              os.path.join(HOME, ".claude", "settings.json"), os.path.join(HOME, ".claude", "settings.machine.json")]
 CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
+PROJECTS = os.path.join(HOME, ".claude", "projects")
 # Claude's shared knowledge vault: any session writes its notes; its .git/ and .obsidian/ need the user's OK (an "ask")
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
 LIVE_LINKS = [os.path.join(HOME, ".claude", "CLAUDE.md"), os.path.join(HOME, ".claude", "statusline.sh"),
@@ -484,6 +485,14 @@ def ask(reason):
     sys.exit(0)
 
 
+def project_store(transcript):
+    """The session's project folder under ~/.claude/projects. A Remote Control session's transcript sits deeper,
+    in <project>/<session>/remote-control/, so take the first folder below ~/.claude/projects."""
+    d = os.path.dirname(os.path.realpath(transcript))
+    rel = os.path.relpath(d, PROJECTS)
+    return d if rel == "." or rel.startswith("..") else os.path.join(PROJECTS, rel.split(os.sep)[0])
+
+
 def hook():
     try:
         data = json.load(sys.stdin)
@@ -493,7 +502,7 @@ def hook():
         cwd = os.path.realpath(data.get("cwd") or os.getcwd())
         extra = []
         if data.get("transcript_path"):  # this project's folder under ~/.claude/projects
-            extra.append(os.path.dirname(os.path.realpath(data["transcript_path"])))
+            extra.append(project_store(data["transcript_path"]))
         r = verdict(cwd, rules, extra)
         if r:
             deny(f"session folder: {r}")
