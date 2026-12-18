@@ -30,6 +30,8 @@
 #   dotfiles-guide --security    only the read-only security check (step 10)
 #   dotfiles-guide --retire-secrets   go through step 10's credential findings and mark the ones you revoked,
 #                                     so the check stops listing them (only their sha256 is kept)
+#   dotfiles-guide --redact-revoked   replace those revoked values in shell history and Claude's files with
+#                                     REDACTED-revoked-<hash> (asks first; no backup; transcripts are kept)
 #   dotfiles-guide --iterm2      macOS: apply the iTerm2 profile and settings (step 12); run with iTerm2 closed
 set -uo pipefail
 
@@ -40,6 +42,7 @@ WORK_DIR_GLOB="~/projects/work/"               # work repos live here (for ~/.gi
 ROLE_FILE="$HOME/.config/dotfiles/role"
 WEBHOOK="$HOME/.config/claude-alerts/slack_webhook"
 RETIRED_SECRETS="$HOME/.config/dotfiles/retired-secrets"   # sha256 of revoked secrets; secret-scan skips them
+TTY="${DOTFILES_GUIDE_TTY:-/dev/tty}"   # where --retire-secrets/--redact-revoked read answers; tests use a file
 MACHINE_MD="$HOME/.claude/machine.md"
 APPROVED="$HOME/.claude/approved-dirs"
 APPROVE="$DOTFILES/scripts/claude-approve"
@@ -761,20 +764,75 @@ retire_secrets() {  # retire_secrets <sha256>...: note revoked secrets (hashes o
 retire_secrets_walk() {  # dotfiles-guide --retire-secrets
   local targets=() f label loc masked hash old seen=" " n=0
   bold "Mark revoked secrets (step 10 then stops listing their copies)"
-  if ! { : </dev/tty; } 2>/dev/null; then todo "needs a terminal to ask: run it in your own terminal"; return 1; fi
+  if ! { : <"$TTY"; } 2>/dev/null; then todo "needs a terminal to ask: run it in your own terminal"; return 1; fi
   info "Answer y only for a secret that no longer works (you revoked or rotated it). Only its sha256 is kept."
   while IFS= read -r f; do targets+=("$f"); done < <(secret_scan_targets)
   [ ${#targets[@]} -gt 0 ] || { ok "nothing to scan"; return 0; }
-  # findings first, then questions: read answers from the terminal, not from the scan's output
+  # findings first, then questions: read answers from the terminal (fd 3, opened once), not from the scan's output
+  exec 3<"$TTY"
   while IFS=$'\t' read -r label loc masked hash old; do
     [ "$old" = 1 ] && continue
     case "$seen" in *" $hash "*) continue ;; esac   # the same secret in several places: ask once
     seen="$seen$hash "
     n=$((n + 1))
     todo "$label $masked, first seen at $(echo "$loc" | sed "s#$HOME#~#")"
-    if ask "Revoked (no longer works)?" n </dev/tty; then retire_secrets "$hash" && ok "marked revoked"; fi
+    if ask "Revoked (no longer works)?" n <&3; then retire_secrets "$hash" && ok "marked revoked"; fi
   done < <("$DOTFILES/scripts/secret-scan" --list "${targets[@]}")
+  exec 3<&-
   [ $n -gt 0 ] || ok "no findings left to mark"
+}
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }   # macOS / Linux
+redact_revoked_walk() {  # dotfiles-guide --redact-revoked
+  local targets=() found=() files=() counts=() recent=() f n loc hash old count now history=0 label masked i list keys
+  bold "Redact revoked secrets (replace each value with REDACTED-revoked-<hash>, keep the rest of the file)"
+  if ! { : <"$TTY"; } 2>/dev/null; then todo "needs a terminal to ask: run it in your own terminal"; return 1; fi
+  while IFS= read -r f; do targets+=("$f"); done < <(secret_scan_targets)
+  [ ${#targets[@]} -gt 0 ] || { ok "nothing to scan"; return 0; }
+  list="$("$DOTFILES/scripts/secret-scan" --list "${targets[@]}")"
+  keys="$(awk -F'\t' '$5 == 1 && $1 == "private key"' <<< "$list" | wc -l | tr -d ' ')"
+  if [ "$keys" -gt 0 ]; then
+    todo "$keys revoked private key(s) left: only their BEGIN line is found, so they aren't redacted here."
+    info "Remove the key blocks by hand (secret-scan --list ~/.claude shows where)."
+  fi
+  # "<lines> <file>" per file holding revoked secrets (bash 3 has no associative arrays)
+  while IFS= read -r f; do found+=("$f"); done < <(
+    awk -F'\t' '$5 == 1 && $1 != "private key" {sub(/:[0-9]+$/, "", $2); print $2}' <<< "$list" | sort | uniq -c)
+  [ ${#found[@]} -gt 0 ] || { ok "no revoked secrets left in shell history or Claude Code's files"; return 0; }
+  now="$(date +%s)"
+  for i in "${found[@]}"; do
+    read -r n f <<< "$i"
+    # a running session appends to its transcript (and a shell to its history): don't rewrite under it
+    if [ $(( now - $(mtime "$f") )) -lt 600 ]; then recent+=("$f"); continue; fi
+    files+=("$f"); counts+=("$n")
+    case "$f" in */.zsh_history|*/.bash_history) history=1 ;; esac
+  done
+  for f in ${recent[@]+"${recent[@]}"}; do
+    todo "skipped, changed in the last 10 minutes (a session or shell may still be writing it):"
+    info "$(echo "$f" | sed "s#$HOME#~#")  - close it, then run this again"
+  done
+  [ ${#files[@]} -gt 0 ] || return 0
+  info "Lines holding revoked secrets (values not shown):"
+  count=0
+  for i in "${!files[@]}"; do
+    info "  ${counts[$i]}  $(echo "${files[$i]}" | sed "s#$HOME#~#")"
+    count=$(( count + counts[i] ))
+  done
+  if [ $history = 1 ]; then
+    info "Shell history is among them: every open shell keeps it in memory and may write the old lines back"
+    info "(zsh SHARE_HISTORY rewrites the file). Close other terminal windows first; afterwards close this one"
+    info "too and open a new one. Step 10 shows it if a line came back."
+  fi
+  ask "Redact them in these $count line(s) of ${#files[@]} file(s)? No backup is kept" n <"$TTY" || { info "nothing changed"; return 0; }
+  "$DOTFILES/scripts/secret-scan" --redact-retired "${files[@]}" | while IFS=$'\t' read -r f count; do
+    if [ "$f" = skipped ]; then todo "couldn't change $(echo "$count" | cut -f1 | sed "s#$HOME#~#")"
+    else ok "$count value(s) redacted in $(echo "$f" | sed "s#$HOME#~#")"; fi
+  done
+  count=0
+  while IFS=$'\t' read -r label loc masked hash old; do
+    [ "$old" = 1 ] && [ "$label" != "private key" ] && count=$((count + 1))
+  done < <("$DOTFILES/scripts/secret-scan" --list "${files[@]}")
+  if [ $count -eq 0 ]; then ok "checked again: none left in those files"
+  else todo "checked again: $count still there (a file changed meanwhile, or the match differs); run this again"; fi
 }
 step_security() {
   step "10. Security check (read only)"
@@ -1156,6 +1214,7 @@ new_ssh_key() {
 if [ "${1:-}" = "--new-ssh-key" ]; then new_ssh_key "${2:-}"; exit $?; fi
 if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
 if [ "${1:-}" = "--retire-secrets" ]; then retire_secrets_walk; exit $?; fi
+if [ "${1:-}" = "--redact-revoked" ]; then redact_revoked_walk; exit $?; fi
 if [ "${1:-}" = "--iterm2" ]; then iterm_apply; exit $?; fi
 bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
 info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"

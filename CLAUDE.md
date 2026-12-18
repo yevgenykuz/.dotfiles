@@ -22,7 +22,8 @@ dotfiles-guide [--status]     # guided post-install setup (GPG, git identity, gh
 dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key (default: one per machine, step 9)
 dotfiles-guide --security    # read-only security check (macOS posture on Macs; SSH, history, leftover secrets)
 dotfiles-guide --retire-secrets   # mark leftover-secret findings you revoked (sha256 only); step 10 skips them
-secret-scan --range <revs> | --staged | --files <path>... | --list <path>...   # the pattern scanner behind the git hooks
+dotfiles-guide --redact-revoked   # replace those revoked values in history/transcripts in place (asks; no backup)
+secret-scan --range <revs> | --staged | --files <path>... | --list <path>... | --redact-retired <file>...   # the pattern scanner behind the git hooks
 claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
 ```
 

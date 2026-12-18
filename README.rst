@@ -100,6 +100,7 @@ Guided setup
     dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key, see `Appendix: Touch ID (macOS)`_
     dotfiles-guide --security             # only the read-only security check (step 10)
     dotfiles-guide --retire-secrets       # mark step 10's credential findings you revoked; they stop being listed
+    dotfiles-guide --redact-revoked       # replace those revoked values in history/transcripts (asks; no backup)
     dotfiles-guide --iterm2               # macOS: apply the iTerm2 profile and settings (step 12), iTerm2 closed
 
 =====  ===========================  ==============================================================================
@@ -193,6 +194,7 @@ Set per-machine git identity
     secret-scan --staged                                 # scan staged changes by hand
     secret-scan --files ~/.zsh_history ~/.claude         # credentials in local files (values masked)
     secret-scan --list ~/.zsh_history ~/.claude          # the same as label, place, masked value, sha256, revoked
+    secret-scan --redact-retired <file>...               # replace revoked secrets in place (no backup, no asking)
     git commit --no-verify / git push --no-verify        # skip once
     git config --add public-repo-check.allow '<regex>'   # allow a pattern (in one repo, or --global)
     git config hook.public-repo-check.enabled false      # turn it off in one repo
