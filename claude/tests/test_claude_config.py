@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the Claude Code baseline in ~/.dotfiles/claude: risk-guard, dir-guard, notify.sh, the settings baseline
-and `install.sh --claude-only`.
+"""Tests for the Claude Code baseline in ~/.dotfiles/claude: risk-guard, dir-guard, notify.sh, the settings baseline,
+`install.sh --claude-only` and scripts/claude-usage-report.
 
 Tracked at ~/.dotfiles/claude/tests/test_claude_config.py; not installed anywhere. Dependency-free (Python 3
 standard library). Everything runs against throwaway folders (a fake $HOME, a fake curl): it never touches the real
@@ -811,10 +811,94 @@ class Notify(unittest.TestCase):
         self.assertEqual(stdin, f'url = "{self.URL}"\n')
         self.assertIn("[proj] Claude is waiting", args)
 
+    def test_as_label(self):
+        r = self.notify(self.URL, "--as", "claude usage", "line one\nline two")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"[claude usage] line one\\nline two"', read(self.log + ".args"))
+
     def test_bad_url_refused(self):
         r = self.notify('https://webhook.example/x"\nurl = "https://evil.example', "hi")
         self.assertEqual(r.returncode, 1)
         self.assertFalse(os.path.exists(self.log + ".args"))
+
+
+class UsageReport(unittest.TestCase):
+    """scripts/claude-usage-report against a fake $HOME with made-up session logs, retros and notify.sh."""
+    SCRIPT = os.path.join(REPO, "scripts", "claude-usage-report")
+
+    def setUp(self):
+        import datetime as dt
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        now = dt.datetime.now(dt.timezone.utc)
+        ts = lambda days: (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        day = lambda days: (now - dt.timedelta(days=days)).strftime("%Y-%m-%d")
+
+        def reply(cwd, mid, days, out, read_=0, session="s1"):
+            return json.dumps({"type": "assistant", "cwd": cwd, "sessionId": session, "requestId": "r" + mid,
+                               "timestamp": ts(days), "message": {"id": mid, "usage": {
+                                   "input_tokens": 10, "output_tokens": out, "cache_read_input_tokens": read_,
+                                   "cache_creation_input_tokens": 0}}})
+        logs = {
+            "-p-alpha/a.jsonl": [json.dumps({"type": "user", "cwd": "/p/alpha"}),
+                                 reply("/p/alpha", "m1", 1, 100, 1000),
+                                 reply("/p/alpha", "m1", 1, 100, 1000),   # the same reply logged twice
+                                 reply("/p/alpha/sub", "m2", 2, 50),       # a subfolder still counts as alpha
+                                 reply("/p/alpha", "m0", 9, 5000),         # outside the 7 days
+                                 "not json {"],
+            "-p-alpha/a/subagents/agent-x.jsonl": [reply("/p/alpha", "m3", 1, 40, session="s2")],
+            "-p-beta/b.jsonl": [reply("/p/beta", "m4", 3, 1)],
+        }
+        for rel, lines in logs.items():
+            path = os.path.join(self.home, ".claude", "projects", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("\n".join(lines) + "\n")
+        self.brain = os.path.join(self.home, "brain")
+        os.makedirs(os.path.join(self.brain, "retros"))
+        with open(os.path.join(self.brain, "retros", "log.md"), "w") as f:
+            f.write(f"## {day(20)} old\n- Corrected: old one\n\n## {day(1)} alpha\n- Corrected: X\n"
+                    f"- Went wrong: Y\n- Rule idea: Z\n")
+        self.log = os.path.join(self.home, "notify.log")
+        notify = os.path.join(self.home, ".config", "claude-alerts", "notify.sh")
+        os.makedirs(os.path.dirname(notify))
+        with open(notify, "w") as f:  # a fake notify.sh: records its arguments
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.log}"\n')
+        os.chmod(notify, 0o755)
+
+    def run_report(self, *args):
+        env = dict(os.environ, HOME=self.home, CLAUDE_BRAIN_DIR=self.brain)
+        return subprocess.run([sys.executable, self.SCRIPT, *args], env=env, capture_output=True, text=True)
+
+    def test_dry_run(self):
+        r = self.run_report("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        # alpha: m1 once (10+100+1000) + m2 (10+50) + m3 (10+40) = 1220; beta: 10+1 = 11
+        self.assertEqual(lines[0], "Claude Code, last 7 days: 1.2k tokens in 2 projects")
+        self.assertEqual(lines[1], "• alpha: 1.2k (190 out, 2 sessions)")
+        self.assertEqual(lines[2], "• beta: 11 (1 out, 1 session)")
+        self.assertIn("Retros: 1", lines)
+        self.assertIn("- Rule idea: Z", lines)
+        self.assertNotIn("old one", r.stdout)
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_window(self):
+        r = self.run_report("--dry-run", "--days", "30")
+        self.assertIn("alpha: 6.2k (5.2k out", r.stdout)
+        self.assertIn("Retros: 2", r.stdout)
+
+    def test_posts_through_notify(self):
+        r = self.run_report()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = read(self.log)
+        self.assertTrue(args.startswith("--as\nclaude usage\nClaude Code, last 7 days:"), args)
+
+    def test_no_notify(self):
+        os.remove(os.path.join(self.home, ".config", "claude-alerts", "notify.sh"))
+        r = self.run_report()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("install.sh --claude-only", r.stderr)
 
 
 class BrainSync(unittest.TestCase):
@@ -913,7 +997,7 @@ class Install(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home)
         os.symlink(REPO, os.path.join(home, ".dotfiles"))
         r = subprocess.run(["bash", os.path.join(REPO, "install.sh"), "--claude-only"], capture_output=True,
-                           text=True, env=dict(os.environ, HOME=home))
+                           text=True, env=dict(os.environ, HOME=home, DOTFILES_NO_LAUNCHCTL="1"))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         skill = os.path.join(home, ".claude", "skills", "public-push-review")
         self.assertTrue(os.path.isdir(skill) and not os.path.islink(skill))
@@ -925,6 +1009,16 @@ class Install(unittest.TestCase):
         self.assertIn("Read(**/.env.*)", settings["permissions"]["deny"])
         self.assertTrue(settings["sandbox"]["enabled"])
         self.assertNotIn("_comment", settings["sandbox"])
+        self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "retro", "SKILL.md")))
+        plist = os.path.join(home, "Library", "LaunchAgents", "local.dotfiles.claude-usage-report.plist")
+        if sys.platform == "darwin":
+            text = read(plist)
+            self.assertIn(os.path.join(home, ".dotfiles", "scripts", "claude-usage-report"), text)
+            self.assertIn("<key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer>", text)
+            if shutil.which("plutil"):
+                self.assertEqual(subprocess.run(["plutil", "-lint", "-s", plist]).returncode, 0)
+        else:
+            self.assertFalse(os.path.exists(plist))
 
 
 class ClaudeMd(unittest.TestCase):
@@ -935,6 +1029,9 @@ class ClaudeMd(unittest.TestCase):
         self.assertLess(len(text.encode()), 10000)
         skill = read(os.path.join(CLAUDE, "skills", "public-push-review", "SKILL.md"))
         self.assertTrue(skill.startswith("---\nname: public-push-review\ndescription: "))
+        retro = read(os.path.join(CLAUDE, "skills", "retro", "SKILL.md"))
+        self.assertTrue(retro.startswith("---\nname: retro\ndescription: "))
+        self.assertIn("/retro", text)
 
 
 if __name__ == "__main__":

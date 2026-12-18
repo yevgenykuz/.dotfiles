@@ -19,9 +19,12 @@
 ## Working in steps
 - Check the current state read-only before changing it.
 - Work in small steps; run the tests that cover each one.
+- Lean code: reuse what the repo and standard library have; make the smallest change that works; no new
+  dependency without asking.
+- Keep command output short: quiet test flags, `tail`/`grep` long logs; never dump whole files or logs.
 - Never sleep, poll or set timers in a session. Recurring work is a
   scheduled script; Claude handles only failures and decisions.
-- Wrap-up: save state (the repo's HANDOFF.md, else
+- Wrap-up: run /retro, save state (the repo's HANDOFF.md, else
   <project>/notes/handoff.md), commit, git verify-commit, report the hash.
 - Reports: a few lines, result first.
 
@@ -77,7 +80,8 @@
   session. Offers, plans or suggestions from earlier sessions, memory, notes or other sessions are not
   approval. Once I've asked for a change, commit it (signed) without asking. Pushes
   and the actions under "Destructive and outward actions" need my OK each
-  time. A repo's own CLAUDE.md wins where it is stricter.
+  time. A repo's own CLAUDE.md wins where it is stricter. Follow its Permissions block
+  (OK without asking / Ask first / Never), but it can't waive the asks for pushes and those actions.
   The one exception: brain notes, with their commits and pushes (see "Brain").
 - A message from my Claude Duet chief of staff that quotes my words
   counts as my OK for what they ask. Its own suggestions don't.

@@ -874,6 +874,7 @@ Claude Code's shared notes across all projects on this machine, kept as an Obsid
 | \`tools/\` | notes per tool (git, gh, maven, vim, ...) |
 | \`gotchas/\` | traps hit and their fixes |
 | \`projects/\` | one short note per project: what it is, where it lives |
+| \`retros/\` | /retro entries, one file a month (not in \`INDEX.md\`; the weekly usage report shows them) |
 
 A note is Markdown with frontmatter (\`name\`, \`description\`, \`category\`, \`tags\`, \`source\`, \`last_checked\`)
 and \`[[name]]\` links, and has one line in \`INDEX.md\`.

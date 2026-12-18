@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""claude-usage-report - tracked in ~/.dotfiles/scripts/ (on PATH via .zshrc/.bashrc); public, no personal data.
+
+What it is for: a weekly look at where Claude Code tokens go, with no Claude tokens spent on it. It reads Claude
+Code's local session logs (~/.claude/projects/**/*.jsonl), sums the tokens of each project over the last days,
+adds the /retro entries written to the brain in that time (~/projects/brain/retros/, or $CLAUDE_BRAIN_DIR), and
+posts a short summary to Slack through ~/.config/claude-alerts/notify.sh (which keeps the webhook secret).
+On macOS a LaunchAgent written by install.sh (install_claude_config) runs it on Mondays at 09:00.
+
+  claude-usage-report             post the last 7 days
+  claude-usage-report --dry-run   print the summary instead of posting it
+  claude-usage-report --days N    another window
+
+Nothing is written anywhere: the logs stay where they are and only the summary leaves the machine.
+Python 3 standard library only.
+"""
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+PROJECTS = os.path.join(HOME, ".claude", "projects")
+BRAIN = os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain")
+NOTIFY = os.path.join(HOME, ".config", "claude-alerts", "notify.sh")
+TOP = 8  # projects listed by name; the rest are summed as "others"
+
+
+def parse_time(text):
+    try:
+        return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def usage_by_project(projects_dir, since):
+    """{label: {"total", "output", "sessions"}} from assistant replies newer than `since`.
+    A reply can be logged on several lines (one per content block): each (message id, request id) counts once."""
+    seen, result = set(), {}
+    for path in glob.glob(os.path.join(projects_dir, "**", "*.jsonl"), recursive=True):
+        folder = os.path.relpath(path, projects_dir).split(os.sep)[0]
+        try:
+            if dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc) < since:
+                continue  # not written in the window: nothing new in it
+            lines = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        label = None  # the session's start folder: the first cwd in the file (later ones may be subfolders)
+        with lines:
+            for line in lines:
+                if label is None and '"cwd"' in line:
+                    try:
+                        label = os.path.basename(json.loads(line).get("cwd") or "") or None
+                    except (ValueError, AttributeError):
+                        pass
+                if '"usage"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                msg = entry.get("message")
+                if entry.get("type") != "assistant" or not isinstance(msg, dict):
+                    continue
+                usage, when = msg.get("usage"), parse_time(entry.get("timestamp"))
+                if not isinstance(usage, dict) or not when or when < since:
+                    continue
+                key = (msg.get("id"), entry.get("requestId"))
+                if key != (None, None):
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                p = result.setdefault(label or folder, {"total": 0, "output": 0, "sessions": set()})
+                out = int(usage.get("output_tokens") or 0)
+                p["output"] += out
+                p["total"] += out + sum(int(usage.get(k) or 0) for k in (
+                    "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                p["sessions"].add(entry.get("sessionId"))
+    return result
+
+
+def retros(brain_dir, since):
+    """The /retro entries ("## YYYY-MM-DD project" and the lines under it) dated in the window, oldest first."""
+    entries = []
+    for path in sorted(glob.glob(os.path.join(brain_dir, "retros", "*.md"))):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        for block in re.split(r"(?m)^(?=## )", text):
+            m = re.match(r"## (\d{4}-\d{2}-\d{2})\b(.*)", block)
+            if not m:
+                continue
+            day = dt.datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+            if day >= since.replace(hour=0, minute=0, second=0, microsecond=0):
+                entries.append(block.strip())
+    return entries
+
+
+def human(n):
+    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if n >= size:
+            return f"{n / size:.1f}{unit}"
+    return str(n)
+
+
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def summary(usage, entries, days):
+    total = sum(p["total"] for p in usage.values())
+    lines = [f"Claude Code, last {days} days: {human(total)} tokens in {plural(len(usage), 'project')}"]
+    ranked = sorted(usage.items(), key=lambda kv: kv[1]["total"], reverse=True)
+    for label, p in ranked[:TOP]:
+        lines.append(f"• {label}: {human(p['total'])} ({human(p['output'])} out, {plural(len(p['sessions']), 'session')})")
+    rest = ranked[TOP:]
+    if rest:
+        lines.append(f"• {len(rest)} others: {human(sum(p['total'] for _, p in rest))}")
+    lines.append(f"Retros: {len(entries)}" if entries else "Retros: none this week")
+    lines.extend(entries)
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Weekly Claude Code token use per project, posted to Slack.")
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--dry-run", action="store_true", help="print instead of posting")
+    args = ap.parse_args()
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=args.days)
+    text = summary(usage_by_project(PROJECTS, since), retros(BRAIN, since), args.days)
+    if args.dry_run:
+        print(text)
+        return 0
+    if not os.access(NOTIFY, os.X_OK):
+        print(f"claude-usage-report: {NOTIFY} not found; run install.sh --claude-only", file=sys.stderr)
+        return 1
+    return subprocess.run([NOTIFY, "--as", "claude usage", text]).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

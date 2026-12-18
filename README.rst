@@ -230,7 +230,14 @@ Files
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack (run by ``Notification`` hooks)
 * ``~/.claude/skills/<name>/SKILL.md`` - **symlink** (in a real folder): skills from ``claude/skills/``, loaded
-  only when needed - ``public-push-review`` (the review before pushing to a public repo)
+  only when needed - ``public-push-review`` (the review before pushing to a public repo) and ``retro`` (three lines
+  on what went wrong in a session, appended to the brain's ``retros/YYYY-MM.md`` at wrap-up)
+* ``~/Library/LaunchAgents/local.dotfiles.claude-usage-report.plist`` - **generated, macOS**: runs
+  ``claude-usage-report`` on Mondays at 09:00 - tokens per project over the last 7 days from the local session logs,
+  plus the week's retros, posted to Slack through ``notify.sh`` (no Claude tokens; ``--dry-run`` prints it instead).
+  Log: ``~/Library/Logs/claude-usage-report.log``
+* ``claude/templates/repo-permissions.md`` - **template, not installed**: the "OK without asking / Ask first / Never"
+  block for a repo's own ``CLAUDE.md``; the global ``CLAUDE.md`` tells Claude to follow it
 * ``~/.claude/statusline.sh`` - **symlink**: the status line - subscription quota used in the 5-hour and weekly
   windows, with time to reset (the 60s ``refreshInterval`` in ``settings.base.json`` keeps it ticking), then how
   full the context window is. Plans without quota data (Team/Enterprise seats, API keys) show the session's

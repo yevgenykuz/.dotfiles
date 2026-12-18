@@ -24,6 +24,7 @@ dotfiles-guide --security    # read-only security check (macOS posture on Macs; 
 dotfiles-guide --retire-secrets   # mark leftover-secret findings you revoked (sha256 only); step 10 skips them
 dotfiles-guide --redact-revoked   # replace those revoked values in history/transcripts in place (asks; no backup)
 brain-sync -m "Subject" [-m "- body"] | -F <file>   # commit + push Claude's brain vault (used by Claude, any folder)
+claude-usage-report [--dry-run] [--days N]   # tokens per project + the week's retros, to Slack (macOS LaunchAgent: Mondays 09:00)
 secret-scan --range <revs> | --staged | --files <path>... | --list <path>... | --redact-retired <file>...   # the pattern scanner behind the git hooks
 claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
 ```
@@ -68,11 +69,12 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
 
 - **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
   `CLAUDE.md`, `alerts/notify.sh`, `statusline.sh` (the quota + context status line) and each
-  `skills/<name>/SKILL.md` (into a real `~/.claude/skills/<name>/` folder) are symlinked,
+  `skills/<name>/SKILL.md` (into a real `~/.claude/skills/<name>/` folder: `public-push-review`, `retro`) are symlinked,
   `hooks/dir-guard.py` and `hooks/risk-guard.py` are *copied* (so editing them here doesn't change the live
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
-  matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
+  matcher, `_`-prefixed keys are merge directives); on macOS it also writes and loads the usage-report LaunchAgent
+  (`install_usage_report_agent`; `DOTFILES_NO_LAUNCHCTL=1` skips loading). `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
   dir); its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
@@ -184,6 +186,15 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   around it with `--test` (other tools that run their arguments as commands, other quoting, `sudo`/`env`
   prefixes), add what you find as test cases, and list what you tried (background: brain note
   `probe-guard-changes`).
+
+## Permissions
+
+- OK without asking: read anything in the repo; run `python3 claude/tests/test_claude_config.py`, `bash -n`,
+  `risk-guard.py --test` and `claude-usage-report --dry-run`; edit files and commit (signed) for a change I asked for.
+- Ask first: push (run `public-push-review` first); run `install.sh` or `dotfiles-guide`; a guard change that
+  makes it ask or block less; anything that writes outside the repo (except notes, memory and the brain).
+- Never: put secrets, webhook URLs, session-log data, or machine- or employer-specific details in tracked files;
+  edit the live `~/.claude` config directly; run `claude-approve add|exclude|remove`.
 
 ## Repo hygiene
 

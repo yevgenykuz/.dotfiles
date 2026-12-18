@@ -106,6 +106,7 @@ function install_claude_code() {
 # Claude Code baseline config from ~/.dotfiles/claude (see README.rst, "Claude Code"):
 #   symlinks: global CLAUDE.md, Slack notify script | copy: folder guard hook (so editing the repo copy
 #   doesn't change the live guard until this runs again) | merge: settings.json | templates: machine.md
+#   | macOS: the weekly usage-report LaunchAgent (install_usage_report_agent)
 # Never touches the per-machine secrets/state: slack_webhook, approved-dirs, settings.machine.json.
 function install_claude_config() {
   echo "-----> Configure Claude Code (instructions, settings baseline, Slack alerts, folder guard)"
@@ -135,8 +136,44 @@ function install_claude_config() {
   [ -f "$dest/machine.md" ] || install -m 644 "$src/machine.md.example" "$dest/machine.md"
   python3 "$src/merge-settings.py" --base "$src/settings.base.json" \
     --machine "$dest/settings.machine.json" --target "$dest/settings.json"
+  if [[ "$(uname -s)" == *[Dd]arwin* ]]; then install_usage_report_agent; fi
   [ -s "$dest/approved-dirs" ] || echo " NOTE: no approved folders yet - Claude can't use any tool until you \
 run the guided setup (dotfiles-guide) or: claude-approve add <dir>"
+}
+
+# macOS: a user LaunchAgent that runs scripts/claude-usage-report (weekly token use per project + the week's
+# /retro entries, posted to Slack via notify.sh) on Mondays at 09:00 local time; launchd catches up after sleep.
+# The plist is generated here (it holds this machine's paths), never tracked. DOTFILES_NO_LAUNCHCTL=1 writes the
+# plist without loading it (the tests use it).
+function install_usage_report_agent() {
+  local label="local.dotfiles.claude-usage-report"
+  local plist="$HOME/Library/LaunchAgents/$label.plist"
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by ~/.dotfiles/install.sh (install_usage_report_agent): weekly Claude Code usage report to Slack. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/python3</string><string>$HOME/.dotfiles/scripts/claude-usage-report</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string></dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/claude-usage-report.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/claude-usage-report.log</string>
+</dict>
+</plist>
+EOF
+  if [ "${DOTFILES_NO_LAUNCHCTL:-}" = "1" ]; then
+    return 0
+  fi
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist" \
+    && echo "Weekly Claude usage report scheduled (Mondays 09:00; log: ~/Library/Logs/claude-usage-report.log)" \
+    || echo " Could not load $plist; try: launchctl bootstrap gui/$(id -u) $plist"
 }
 
 # Offer the interactive post-install walkthrough (re-runnable any time with `dotfiles-guide`):

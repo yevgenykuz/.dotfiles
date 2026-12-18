@@ -7,6 +7,7 @@
 # Send a one-line message to the private Slack channel behind ~/.config/claude-alerts/slack_webhook.
 #   notify.sh "message"        by hand, e.g. a test (message is prefixed with the current folder's name)
 #   notify.sh --hook           as a Claude Code Notification hook (reads the hook JSON from stdin)
+#   notify.sh --as <label> "message"   prefixed with [label] instead (scripts/claude-usage-report uses it)
 # The webhook URL is a secret: it is only read from the file, never printed, and handed to curl on stdin (as a
 # curl config line), not as an argument, so it doesn't show in `ps`.
 set -euo pipefail
@@ -27,6 +28,8 @@ print(os.path.basename(d.get("cwd") or os.getcwd()))' 2>/dev/null || basename "$
 try: print(json.load(sys.stdin).get("message") or "waiting for your input")
 except Exception: print("waiting for your input")' 2>/dev/null || echo 'waiting for your input')"
   msg="⏳ [$where] $what"
+elif [ "${1:-}" = "--as" ]; then
+  msg="[${2:-claude}] ${3:-Claude Code needs your attention}"
 else
   msg="[$(basename "$PWD")] ${1:-Claude Code needs your attention}"
 fi
