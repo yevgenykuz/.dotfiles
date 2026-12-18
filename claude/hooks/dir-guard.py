@@ -24,8 +24,11 @@ Rules:
     common file commands (rm, mv, cp, mkdir, touch, tee, sed -i, ...) and git commands other than read-only
     ones (status, log, diff, ...), checked against the repo they run in (-C or the folder cd'd to).
   * The brain (~/projects/brain, or $CLAUDE_BRAIN_DIR) is Claude's shared Obsidian vault of cross-project
-    knowledge. Any session may read it (when approved, like any folder), and every write to it, from any session
-    (including one opened in the brain) and by any tool, makes Claude Code ask the user, never allowed silently.
+    knowledge, tracked in git. Any session may read it and write its notes (when approved, like any folder), so
+    Claude keeps it up to date and commits and pushes it on its own. What could run code still asks the user: writes
+    under its .git/ (hooks, config) or .obsidian/ (Obsidian plugins), live config (below), and git commands in it
+    other than add/commit/push/pull/fetch/rm/mv/restore, or with -c/--git-dir/--work-tree/--exec-path options or
+    GIT_* variables set in the command.
   * Live Claude config is asked the same way: writes to the files ~/.claude/CLAUDE.md, ~/.claude/statusline.sh,
     ~/.config/claude-alerts/notify.sh and ~/.claude/skills/*/SKILL.md point to (symlinks into ~/.dotfiles/claude, so
     editing the repo copy changes them at once), and to any project's .claude/settings*.json, .claude/hooks/ and
@@ -43,7 +46,7 @@ command (VAR=value) is filled in, and $TMPDIR is Claude's temp dir unless set th
 
 Usage:
   dir-guard.py              hook mode: reads the PreToolUse JSON on stdin; exit 2 + reason = deny,
-                            exit 0 + a permissionDecision "ask" JSON on stdout = ask the user (brain, live config)
+                            exit 0 + a permissionDecision "ask" JSON on stdout = ask the user (brain .git/.obsidian, live config)
   dir-guard.py --check P    exit 0 if P is an allowed location, 1 otherwise (prints the reason)
   dir-guard.py --list       show the effective approved / excluded / ignored entries
 """
@@ -62,11 +65,14 @@ DEVICES = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty", 
 PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
              os.path.join(HOME, ".claude", "settings.json"), os.path.join(HOME, ".claude", "settings.machine.json")]
 CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
-# Claude's shared knowledge vault: writes there always need the user's OK (an "ask"), from every session
+# Claude's shared knowledge vault: any session writes its notes; its .git/ and .obsidian/ need the user's OK (an "ask")
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
 LIVE_LINKS = [os.path.join(HOME, ".claude", "CLAUDE.md"), os.path.join(HOME, ".claude", "statusline.sh"),
               os.path.join(HOME, ".config", "claude-alerts", "notify.sh"),
               os.path.join(HOME, ".claude", "skills", "*", "SKILL.md")]
+BRAIN_ASK = (".git", ".obsidian")  # inside the brain: these hold hooks, git config and plugins, which run code
+# git subcommands that only record or sync notes; any other git command in the brain asks (git config, remote, ...)
+BRAIN_GIT_OK = {"add", "commit", "push", "pull", "fetch", "rm", "mv", "restore"}
 PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "root")
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
 PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
@@ -337,7 +343,12 @@ def segment_paths(seg, cur, env=None):
             if is_cd:
                 new_cur = p
     if name == "git" and git_options(words)[1] not in GIT_READ:
-        found.append((git_dir(words, cur), True))
+        repo = git_dir(words, cur)
+        found.append((repo, True))
+        if git_options(words)[1] not in BRAIN_GIT_OK or any(k.startswith("GIT_") for k in env) or any(
+                w.split("=")[0] in ("-c", "--git-dir", "--work-tree", "--exec-path", "--config-env")
+                or (w.startswith("-c") and w != "-c" and not w.startswith("--")) for w in words[1:]):
+            found.append((os.path.join(repo, ".git"), True))  # can change git config/hooks: asked in the brain
     return found, new_cur
 
 
@@ -394,8 +405,20 @@ def git_options(words):
 
 
 def git_dir(words, cur):
+    """The repo a git command writes to: after -C, the --work-tree (or else --git-dir) it names, if any."""
     for d in git_options(words)[0]:
         cur = real(d, cur)
+    named = {}
+    for i, w in enumerate(words):
+        for opt in ("--git-dir", "--work-tree"):
+            if w.startswith(opt + "="):
+                named[opt] = w.split("=", 1)[1]
+            elif w == opt and i + 1 < len(words):
+                named[opt] = words[i + 1]
+    if "--work-tree" in named:
+        return real(named["--work-tree"], cur)
+    if "--git-dir" in named:
+        return os.path.dirname(real(named["--git-dir"].rstrip("/"), cur))
     return cur
 
 
@@ -490,8 +513,12 @@ def hook():
             r = verdict(p, rules, extra, write)
             if r:
                 deny(r)
-            if write and under(p, BRAIN):  # never allowed silently, not even in a session opened in the brain
-                brain_writes.append(p)
+            if write and under(p, BRAIN):  # any session may write notes; what could run code is asked
+                # lower case: macOS volumes are case-insensitive, so brain/.GIT/hooks is brain/.git/hooks
+                if any(under(p.lower(), os.path.join(BRAIN, d).lower()) for d in BRAIN_ASK):
+                    brain_writes.append(p)
+                elif live_config(p, live):
+                    config_writes.append(f"{p} ({live_config(p, live)})")
                 continue
             r = write_verdict(p, roots) if write else None
             if r:
@@ -502,7 +529,7 @@ def hook():
         # only after every path passed: a call that also breaks a rule is denied, not asked
         asks = []
         if brain_writes:
-            asks.append(f"Change to the brain (Claude's shared notes): {', '.join(sorted(set(brain_writes)))}")
+            asks.append(f"Change to the brain's git or Obsidian setup (hooks, config, plugins): {', '.join(sorted(set(brain_writes)))}")
         if config_writes:
             asks.append(f"Change to live Claude config: {', '.join(sorted(set(config_writes)))}")
         if asks:

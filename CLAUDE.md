@@ -23,6 +23,7 @@ dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key (defaul
 dotfiles-guide --security    # read-only security check (macOS posture on Macs; SSH, history, leftover secrets)
 dotfiles-guide --retire-secrets   # mark leftover-secret findings you revoked (sha256 only); step 10 skips them
 dotfiles-guide --redact-revoked   # replace those revoked values in history/transcripts in place (asks; no backup)
+brain-sync -m "Subject" [-m "- body"] | -F <file>   # commit + push Claude's brain vault (used by Claude, any folder)
 secret-scan --range <revs> | --staged | --files <path>... | --list <path>... | --redact-retired <file>...   # the pattern scanner behind the git hooks
 claude-approve add|exclude|remove|check|list [dir]   # folders Claude may work in
 ```
@@ -74,8 +75,12 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   matcher, `_`-prefixed keys are merge directives). `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
-  dir); its Bash checks are heuristic. Writes under the brain vault (`~/projects/brain`, or
-  `$CLAUDE_BRAIN_DIR`) are never allowed silently: from any session, they return a permission "ask". So do writes
+  dir); its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
+  `$CLAUDE_BRAIN_DIR`) is writable from any session without asking, so Claude keeps it current on its own and
+  commits/pushes it with `scripts/brain-sync` (sandbox-excluded and allowed in `settings.base.json`; it checks the
+  remote is private, commits signed, never stages `.obsidian/`). What could run code there still returns a
+  permission "ask": writes under its `.git/` or `.obsidian/`, and git commands other than add/commit/push/pull/
+  fetch/rm/mv/restore or with `-c`/`--git-dir`/`--work-tree`/`--exec-path`/`GIT_*`. So do writes
   to live Claude config: the targets of the symlinked global files above, and any project's
   `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. It also
   denies `claude-approve add|exclude|remove` in any Bash command (Claude may run `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,

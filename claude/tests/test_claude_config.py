@@ -559,11 +559,56 @@ class DirGuard(unittest.TestCase):
         # live config outside the session's project stays denied, not asked
         self.assertEqual(self.run_guard("Write", {"file_path": f"{self.other}/.mcp.json"}, p)[0], "deny")
         self.assertEqual(self.run_guard("Edit", {"file_path": f"{self.home}/.claude/CLAUDE.md"}, p)[0], "deny")
-        # the brain still asks, and both asks combine into one prompt
-        got, reason = self.run_guard("Bash", {"command": f"touch {self.home}/projects/brain/n.md .mcp.json"}, p)
+        # the brain's git setup still asks, and both asks combine into one prompt
+        got, reason = self.run_guard("Bash", {"command": f"touch {self.home}/projects/brain/.git/x .mcp.json"}, p)
         self.assertEqual(got, "ask")
         self.assertIn("brain", reason)
         self.assertIn("live Claude config", reason)
+
+    def test_brain(self):
+        """Any session writes brain notes and records them with git; what could run code still asks."""
+        p, b = self.proj, f"{self.home}/projects/brain"
+        os.makedirs(f"{b}/.git/hooks")
+        cases = [
+            ("allow", "Write", {"file_path": f"{b}/tools/xcode.md"}),
+            ("allow", "Edit", {"file_path": f"{b}/INDEX.md"}),
+            ("allow", "Bash", {"command": f"cat > {b}/gotchas/n.md <<'EOF'\n/\nEOF"}),
+            ("allow", "Bash", {"command": f"rm {b}/gotchas/old.md"}),
+            ("allow", "Bash", {"command": f"mv {b}/a.md {b}/tools/a.md"}),
+            ("allow", "Bash", {"command": f"git -C {b} add -A"}),
+            ("allow", "Bash", {"command": f"git -C {b} commit -m 'Add a note'"}),
+            ("allow", "Bash", {"command": f"cd {b} && git push origin main"}),
+            ("allow", "Read", {"file_path": f"{b}/.git/config"}),
+            ("ask", "Write", {"file_path": f"{b}/.git/hooks/pre-commit"}),
+            ("ask", "Write", {"file_path": f"{b}/.GIT/hooks/pre-commit"}),        # case-insensitive volumes
+            ("ask", "Write", {"file_path": f"{b}/notes/../.git/hooks/pre-commit"}),
+            ("ask", "Bash", {"command": f"cd {b}; cd .git; echo x > hooks/y"}),
+            ("ask", "Bash", {"command": f"env GIT_DIR=x git -C {b} commit -m x"}),
+            ("ask", "Bash", {"command": f"git -C {b} --config-env=core.hooksPath=X commit"}),
+            ("ask", "Bash", {"command": f"git -C {b} submodule update"}),
+            ("ask", "Edit", {"file_path": f"{b}/.git/config"}),
+            ("ask", "Write", {"file_path": f"{b}/.obsidian/plugins/p/main.js"}),
+            ("ask", "Bash", {"command": f"echo x > {b}/.git/hooks/post-commit"}),
+            ("ask", "Bash", {"command": f"cp /dev/null {b}/.Obsidian/app.json"}),
+            ("ask", "Bash", {"command": f"git -C {b} config core.hooksPath {b}/h"}),
+            ("ask", "Bash", {"command": f"git -C {b} remote set-url origin https://example.com/x.git"}),
+            ("ask", "Bash", {"command": f"git -C {b} -c core.hooksPath={b}/h commit -m x"}),
+            ("ask", "Bash", {"command": f"git -C {b} -ccore.hooksPath={b}/h commit -m x"}),
+            ("ask", "Bash", {"command": f"git -C {b} --exec-path={b}/h push"}),
+            ("ask", "Bash", {"command": f"git --git-dir={b}/.git --work-tree={b} commit -m x"}),
+            ("ask", "Bash", {"command": f"GIT_CONFIG_PARAMETERS=x git -C {b} commit -m x"}),
+            ("ask", "Bash", {"command": f"export GIT_DIR={b}/g; git -C {b} commit -m x"}),
+            ("ask", "Bash", {"command": f"git -C {b} filter-branch -- --all"}),
+            ("ask", "Write", {"file_path": f"{b}/.claude/settings.json"}),            # live config, as anywhere
+            ("ask", "Write", {"file_path": f"{b}/.mcp.json"}),
+            # everything else outside the session's project stays denied
+            ("deny", "Write", {"file_path": f"{self.other}/notes.md"}),
+            ("deny", "Bash", {"command": f"git -C {self.other} commit -m x"}),
+        ]
+        for want, tool, ti in cases:
+            with self.subTest(tool=tool, ti=ti):
+                got, reason = self.run_guard(tool, ti, p)
+                self.assertEqual(got, want, reason)
 
     def test_data_heredocs(self):
         p, scratch = self.proj, f"/tmp/claude-{os.getuid()}/s/scratchpad"
@@ -607,8 +652,8 @@ class DirGuard(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 got, reason = self.run_guard("Bash", {"command": cmd}, p)
                 self.assertEqual(got, want, reason)
-        # the file it writes is still checked: the brain still asks
-        got, _ = self.run_guard("Bash", {"command": f"cat > {self.home}/projects/brain/n.md <<'EOF'\n/\nEOF"}, p)
+        # the file it writes is still checked: the brain's git hooks still ask
+        got, _ = self.run_guard("Bash", {"command": f"cat > {self.home}/projects/brain/.git/hooks/x <<'EOF'\n/\nEOF"}, p)
         self.assertEqual(got, "ask")
         # inside an open quote the cat line is text, not a command (dir-guard does not read quoted text at all)
         spec = importlib.util.spec_from_file_location("dir_guard", DIR_GUARD)
@@ -772,6 +817,74 @@ class Notify(unittest.TestCase):
         self.assertFalse(os.path.exists(self.log + ".args"))
 
 
+class BrainSync(unittest.TestCase):
+    """scripts/brain-sync against a throwaway brain, a local bare remote and a fake gh (no network)."""
+    SCRIPT = os.path.join(REPO, "scripts", "brain-sync")
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        j = lambda *p: os.path.join(self.tmp, *p)
+        self.brain, self.remote, self.bin = j("brain"), j("remote.git"), j("bin")
+        os.makedirs(self.bin)
+        with open(j("gitconfig"), "w") as f:
+            f.write("[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n"
+                    "[init]\n\tdefaultBranch = main\n")
+        self.vis = j("visibility")
+        with open(self.vis, "w") as f:
+            f.write("PRIVATE")
+        with open(j("bin", "gh"), "w") as f:  # gh repo view <url> --json visibility -q .visibility
+            f.write(f"#!/bin/sh\ncat '{self.vis}'\n")
+        os.chmod(j("bin", "gh"), 0o755)
+        self.env = dict(os.environ, HOME=self.tmp, GIT_CONFIG_GLOBAL=j("gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+                        CLAUDE_BRAIN_DIR=self.brain, PATH=f"{self.bin}:{os.environ['PATH']}")
+        self.git("init", "--quiet", "--bare", self.remote)
+        self.git("init", "--quiet", self.brain)
+        self.git("-C", self.brain, "remote", "add", "origin", self.remote)
+        self.write("INDEX.md", "# Brain index\n")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], capture_output=True, text=True, env=self.env, check=True).stdout
+
+    def write(self, name, text):
+        path = os.path.join(self.brain, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def run_sync(self, *args):
+        return subprocess.run([self.SCRIPT, *args], capture_output=True, text=True, env=self.env, cwd=self.tmp)
+
+    def test_commits_and_pushes(self):
+        self.write("tools/x.md", "x\n")
+        self.write(".obsidian/graph.json", "{}\n")
+        r = self.run_sync("-m", "Add a note", "-m", "- why")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.git("-C", self.remote, "log", "-1", "--format=%s%n%b", "main").strip(),
+                         "Add a note\n- why")
+        files = self.git("-C", self.remote, "ls-tree", "-r", "--name-only", "main").split()
+        self.assertEqual(sorted(files), ["INDEX.md", "tools/x.md"])  # .obsidian/ is never staged
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("nothing to push", r.stdout)
+
+    def test_public_remote_refused(self):
+        with open(self.vis, "w") as f:
+            f.write("PUBLIC")
+        r = self.run_sync("-m", "Add a note")
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.git("-C", self.brain, "status", "--porcelain").count("??"), 1)  # nothing committed
+        self.assertEqual(self.git("-C", self.remote, "branch").strip(), "")
+
+    def test_only_message_options(self):
+        self.write("a.md", "a\n")
+        for args in (["--no-gpg-sign", "-m", "x"], ["-m", "x", "--no-verify"], ["-c", "a=b"], ["-m"], ["x"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_sync(*args).returncode, 2)
+        self.assertEqual(self.run_sync().returncode, 2)  # notes changed but no message
+        self.assertEqual(self.git("-C", self.remote, "branch").strip(), "")
+
+
 class Settings(unittest.TestCase):
     def test_base(self):
         with open(os.path.join(CLAUDE, "settings.base.json")) as f:
@@ -788,6 +901,8 @@ class Settings(unittest.TestCase):
         self.assertIn("github.com", sandbox["network"]["allowedDomains"])
         self.assertTrue(sandbox["network"]["allowLocalBinding"])
         self.assertIn("git verify-commit *", sandbox["excludedCommands"])
+        self.assertIn("brain-sync *", sandbox["excludedCommands"])
+        self.assertIn("Bash(brain-sync *)", base["permissions"]["allow"])
         self.assertNotIn("allowRead", sandbox["filesystem"])
         self.assertIn("sandbox.filesystem.allowRead", base["_remove"])
 

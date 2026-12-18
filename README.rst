@@ -310,8 +310,9 @@ Approved folders
   read-only for that session. File-writing tools are always checked; in shell commands, redirects, common file
   commands (``rm``, ``mv``, ``cp``, ``mkdir``, ``tee``, ``sed -i``, ...) and non-read-only ``git`` commands are
   checked by best effort. A change another project needs is made from a session in that project
-* writes to the brain (``~/projects/brain``) are the exception: allowed from any session, but every one
-  **asks you**, even in a session opened in the brain itself
+* the brain (``~/projects/brain``) is the exception: any session writes its notes without asking, and Claude
+  commits and pushes them with ``brain-sync`` (checks the repo is private first). Writes under its ``.git/`` or
+  ``.obsidian/`` (hooks, git config, plugins) and other git commands there still **ask you**
 * writes to live Claude config also **ask you**: ``~/.claude/CLAUDE.md``, ``statusline.sh``, ``notify.sh`` and
   skills (their targets in ``~/.dotfiles/claude``), and any project's ``.claude/settings*.json``,
   ``.claude/hooks/`` and ``.mcp.json``

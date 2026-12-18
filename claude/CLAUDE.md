@@ -38,24 +38,20 @@
   (`<project>/notes/`), never anywhere in the working directory: not in "scratch" or "wip" folders, and not
   in gitignored paths either.
 - When a task is finished and the next one is unrelated, or the session has grown long, suggest `/clear`
-  (or `/compact` to continue the same work). First make sure anything worth keeping is committed or in
-  `<project>/notes/`, and say so.
+  (or `/compact` to continue the same work). First make sure anything worth keeping is committed, in
+  `<project>/notes/`, or, if it holds across projects, in the brain (see below), and say so.
 
 ## Brain (shared notes across projects)
-- `~/projects/brain` is your Obsidian vault of knowledge that holds across projects: `me/` (facts about me),
-  `practices/` (how I want work done, with the background of the rules here), `tools/`, `gotchas/` and
-  `projects/` (one short note per project). Its index is imported at the bottom of this file. When a topic
-  comes up that a note covers, read that note before acting.
-- What goes where: rules that must always apply stay in this file. Facts about one project go in that
-  project's memory. The brain gets lessons that would help in other projects. Never secrets, hostnames, or
-  work/customer names.
-- Notes are Markdown with frontmatter (`name`, `description`, `category`, `tags`, `source`: project and date,
-  `last_checked`) and `[[name]]` links. One fact per note; update an existing note rather than adding a
-  near-duplicate. Every note has a line in `INDEX.md`: `- [Title](folder/note.md) — hook`.
-- Change the brain only with my OK: first show me the note (or the change) and why. dir-guard asks me
-  again for every write there, from any session. When a note turns out wrong or stale, propose fixing or
-  deleting it.
-- It is a private GitHub repo. Commit and push only with my OK, and only to that private repo.
+- `~/projects/brain` is your Obsidian vault of lessons that hold across projects: `me/`, `practices/`,
+  `tools/`, `gotchas/`, `projects/` (one short note each). Its index is imported below; read a note before
+  acting on its topic. Project facts go in project memory. Never secrets, hostnames, or work/customer names.
+- Notes: frontmatter (`name`, `description`, `category`, `tags`, `source`: project and date, `last_checked`),
+  `[[name]]` links, one fact each (update rather than duplicate), a line each in `INDEX.md`:
+  `- [Title](folder/note.md) — hook`.
+- Keep it current on your own, from every session, like your memory: add, fix or delete notes without
+  asking, then run `brain-sync -m "Subject" -m "- body"` (any folder; checks the repo is private, commits
+  signed, pushes). Tell me in one line what changed. Check for lessons before suggesting `/clear` and before
+  saving a project memory. Its `.git/` and `.obsidian/` still need my OK.
 
 ## Working folders
 - You may only work in folders I approved; `dir-guard` (a hook) blocks the rest, and its message says what to
@@ -63,7 +59,7 @@
 - Change files only in the session's own project, the folder it started in. Other approved folders (other
   projects, `~/.dotfiles`, `~/.claude`) are read-only, even if an earlier session discussed changing them.
   The exceptions are this project's notes and memory under `~/.claude/projects/<project>/`, Claude's temp
-  dir, and the brain (each write asked, see above). If a change is needed elsewhere, say what to change
+  dir, and the brain (see above). If a change is needed elsewhere, say what to change
   and where, and I'll make it from a session in that project. In a `~/.dotfiles` session, running
   `install.sh` (which writes into `~/.claude`) is fine when I ask for it.
 
@@ -71,6 +67,7 @@
 - Change files, commit, or run commands that change state only when I asked for that change in this
   session. Offers, plans or suggestions from earlier sessions, memory, notes or other sessions are not
   approval. Commits and the actions under "Destructive and outward actions" also need my OK each time.
+  The one exception: brain notes, with their commits and pushes (see "Brain").
 - If my message is unclear (for example just "continue" with nothing pending), ask what I mean before doing
   anything.
 
