@@ -137,7 +137,11 @@ Step   What                         What it does / asks
                                     settings back when it quits, so they are applied only while it is closed: quit it
                                     and run ``dotfiles-guide --iterm2`` from Terminal.app. The profile is set only once
                                     macOS can load its font (new fonts load after a restart), else it would keep Menlo
-13     Manual leftovers             points to the appendices below
+13     Xcode (macOS)                copies the tracked theme (``.local/xcode/Gruvbox Dark.xcworkspacecolortheme``) into
+                                    Xcode's theme folder (an edited copy is kept as ``.backup-<date>``) and writes the
+                                    chosen Xcode settings, only while Xcode is closed; checks the theme is chosen
+                                    (that part is by hand). See `Appendix: MacOS`_
+14     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
 | Every file the guide creates starts with a comment saying what it is for, who wrote it and when.
@@ -417,6 +421,17 @@ login, and a profile set before that falls back to Menlo and keeps it):
 * To copy all of iTerm2's settings to another Mac at once instead (private, never into this repo, and not via an
   iCloud-synced folder such as Desktop): ``defaults export com.googlecode.iterm2 iterm2.plist``, and on the other
   Mac, after the restart and with iTerm2 closed, ``defaults import com.googlecode.iterm2 iterm2.plist``
+
+Xcode (27 or later; guide step 13 does the file part):
+
+* Quit Xcode and run ``dotfiles-guide``: step 13 copies the Gruvbox Dark theme into
+  ``~/Library/Developer/Xcode/UserData/FontAndColorThemes/``
+* Xcode > Settings > Appearance: Appearance ``Dark``, Theme > Choose... > ``Gruvbox Dark``. Don't use Import...:
+  in Xcode 27.0 it reads this file as an old-format theme and uses default colors
+* To change the theme: edit the colors in ``.local/xcode/gruvbox-theme.py``, run it, commit both files, and run the
+  guide again (it keeps your old copy as ``.backup-<date>``)
+* Never export or import the whole ``com.apple.dt.Xcode`` domain into this repo: it holds Apple IDs, teams and
+  known SSH hosts. Settings go into ``XCODE_SETTINGS`` in ``scripts/dotfiles-guide`` one key at a time
 
 
 Appendix: Linux Mint

@@ -102,7 +102,7 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   or via a `_comment` key in our own JSON (`_`-keys are stripped by merge-settings.py).
 
 - **`.local/`** holds assets copied/referenced during install (fonts, iTerm2 profile,
-  github-markdown css). **`dconf-files/`** holds exported Linux Cinnamon/GNOME-terminal
+  Xcode theme + its generator, github-markdown css). **`dconf-files/`** holds exported Linux Cinnamon/GNOME-terminal
   settings loaded via `dconf load`. **`.wip/`** is an in-progress scratch area — not linked
   or installed.
 

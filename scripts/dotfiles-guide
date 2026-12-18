@@ -14,6 +14,8 @@
 #   /etc/pam.d/sudo_local                    Touch ID for sudo (macOS)     (step 9, via sudo)
 #   ~/.ssh/config                            Touch ID SSH key block (macOS) (step 9, appended once)
 #   ~/projects/brain/                        Claude's shared notes vault   (step 11; git repo, private remote)
+#   ~/Library/Developer/Xcode/UserData/FontAndColorThemes/Gruvbox Dark.xcworkspacecolortheme
+#                                            copy of the repo's theme      (step 13, macOS)
 # plus state kept by other tools: GPG keys (step 2), gh logins in the Keychain (step 4), GOPRIVATE (step 8),
 # the Touch ID SSH key in the Secure Enclave and its handle ~/.ssh/id_ecdsa_sk_rk_ssh-<host> (step 9).
 #
@@ -870,12 +872,13 @@ iterm_missing_fonts() {  # prints the profile's fonts that macOS can't load yet,
   while IFS= read -r f; do [ -n "$f" ] && ! font_available "$f" && missing+=("$f"); done < <(iterm_profile_fonts)
   echo "${missing[*]:-}"
 }
-iterm_setting_ok() {  # iterm_setting_ok key type value
-  local cur want="$3"
-  cur="$(defaults read "$ITERM_DOMAIN" "$1" 2>/dev/null)" || return 1
-  [ "$2" = bool ] && { [ "$3" = true ] && want=1 || want=0; }
+pref_ok() {  # pref_ok domain key type value: is this preference already set to value?
+  local cur want="$4"
+  cur="$(defaults read "$1" "$2" 2>/dev/null)" || return 1
+  [ "$3" = bool ] && { [ "$4" = true ] && want=1 || want=0; }
   [ "$cur" = "$want" ]
 }
+iterm_setting_ok() { pref_ok "$ITERM_DOMAIN" "$@"; }  # iterm_setting_ok key type value
 step_iterm() {
   step "12. iTerm2 settings (macOS)"
   [ $IS_MAC = 1 ] || { info "macOS only."; return; }
@@ -934,9 +937,66 @@ iterm_apply() {  # dotfiles-guide --iterm2
   return $rc
 }
 
-# ------------------------------------------------------------------------------------ 13. manual steps
+# ----------------------------------------------------------------------------------- 13. Xcode (macOS)
+# The tracked theme (.local/xcode/, Xcode 27's .xcworkspacecolortheme format) is copied, not symlinked, into
+# Xcode's theme folder: Xcode writes theme edits there. XCODE_SETTINGS are written to Xcode's preferences, only
+# while Xcode is closed (an app can overwrite its preferences when it quits). Only chosen keys, never the whole
+# domain: com.apple.dt.Xcode also holds Apple IDs, teams and known SSH hosts, which stay out of this public repo.
+# To find a setting's key: `defaults export com.apple.dt.Xcode -` before and after changing it in Xcode, and diff.
+XCODE_DOMAIN="${DOTFILES_XCODE_DOMAIN:-com.apple.dt.Xcode}"            # tests point these at temp files
+XCODE_THEMES="${DOTFILES_XCODE_THEMES:-$HOME/Library/Developer/Xcode/UserData/FontAndColorThemes}"
+XCODE_THEME_NAME="Gruvbox Dark"
+XCODE_THEME="$DOTFILES/.local/xcode/$XCODE_THEME_NAME.xcworkspacecolortheme"
+XCODE_SETTINGS=(  # "key type value", Settings > ... (added as they are chosen)
+)
+xcode_theme_chosen() {  # is the theme Xcode's dark-appearance theme? (by hand: Settings > Appearance > Theme)
+  defaults export "$XCODE_DOMAIN" - 2>/dev/null | python3 -c 'import json, plistlib, sys
+try:
+    dark = json.loads(plistlib.loads(sys.stdin.buffer.read())["DVTWorkspaceThemeSettings"]).get("dark")
+except Exception:
+    sys.exit(1)
+sys.exit(0 if sys.argv[1] in json.dumps(dark) else 1)' "$XCODE_THEME_NAME"
+}
+step_xcode() {
+  step "13. Xcode (macOS)"
+  [ $IS_MAC = 1 ] || { info "macOS only."; return; }
+  if [ ! -d /Applications/Xcode.app ] && [ -z "${DOTFILES_XCODE_DOMAIN:-}" ]; then
+    info "Xcode not installed (App Store): nothing to set up."; return
+  fi
+  local open=0 dest="$XCODE_THEMES/$XCODE_THEME_NAME.xcworkspacecolortheme" line key type val
+  if [ ! -f "$dest" ]; then todo "theme '$XCODE_THEME_NAME' not installed"; open=1
+  elif ! cmp -s "$XCODE_THEME" "$dest"; then todo "theme '$XCODE_THEME_NAME' differs from the repo copy"; open=1
+  else ok "theme '$XCODE_THEME_NAME' installed"; fi
+  for line in ${XCODE_SETTINGS[@]+"${XCODE_SETTINGS[@]}"}; do
+    read -r key type val <<< "$line"
+    pref_ok "$XCODE_DOMAIN" "$key" "$type" "$val" || { todo "setting $key is not $val"; open=1; }
+  done
+  if [ $open = 1 ]; then
+    if [ $STATUS_ONLY = 0 ] && [ -z "${DOTFILES_XCODE_DOMAIN:-}" ] && pgrep -xq Xcode; then
+      todo "Xcode is running: quit it (Cmd+Q), then run dotfiles-guide again"; LEFT+=("Xcode")
+    elif offer "Xcode" "Install the theme and settings from the repo?"; then
+      mkdir -p "$XCODE_THEMES"
+      if [ -f "$dest" ] && ! cmp -s "$XCODE_THEME" "$dest"; then  # edited in Xcode: keep that version
+        cp -p "$dest" "$dest.backup-$TODAY" && info "your version kept as $dest.backup-$TODAY"
+      fi
+      if cp "$XCODE_THEME" "$dest"; then ok "theme '$XCODE_THEME_NAME' installed"; else todo "couldn't copy the theme"; LEFT+=("Xcode"); fi
+      for line in ${XCODE_SETTINGS[@]+"${XCODE_SETTINGS[@]}"}; do
+        read -r key type val <<< "$line"
+        defaults write "$XCODE_DOMAIN" "$key" "-$type" "$val" || todo "couldn't set $key"
+      done
+    fi
+  fi
+  if xcode_theme_chosen; then ok "theme '$XCODE_THEME_NAME' chosen"
+  else
+    todo "theme not chosen yet: Xcode > Settings > Appearance: Dark, then Theme > Choose... > $XCODE_THEME_NAME"
+    info "(not Import...: in Xcode 27.0 it reads this file as an old theme and uses default colors)"
+    LEFT+=("Xcode theme choice")
+  fi
+}
+
+# ------------------------------------------------------------------------------------ 14. manual steps
 step_manual() {
-  step "13. Manual steps (README.rst)"
+  step "14. Manual steps (README.rst)"
   if [ $IS_MAC = 1 ]; then
     info "- 'Appendix: MacOS': system settings, Finder, iTerm2 default term and window arrangement"
   else
@@ -993,7 +1053,7 @@ if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
 if [ "${1:-}" = "--iterm2" ]; then iterm_apply; exit $?; fi
 bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
 info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"
-step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_brain; step_iterm; step_manual
+step_role; step_gpg; step_git; step_github; step_claude; step_machine_notes; step_folders; step_go; step_touchid; step_security; step_brain; step_iterm; step_xcode; step_manual
 echo
 if [ ${#LEFT[@]} -eq 0 ]; then bold "All steps done."
 else bold "Still open: $(IFS=,; echo "${LEFT[*]}" | sed 's/,/, /g')"; info "Run dotfiles-guide again when ready."; fi
