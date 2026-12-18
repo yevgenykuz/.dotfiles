@@ -324,9 +324,9 @@ Approved folders
 * the brain (``~/projects/brain``) is the exception: any session writes its notes without asking, and Claude
   commits and pushes them with ``brain-sync`` (checks the repo is private first). Writes under its ``.git/`` or
   ``.obsidian/`` (hooks, git config, plugins) and other git commands there still **ask you**
-* writes to live Claude config also **ask you**: ``~/.claude/CLAUDE.md``, ``statusline.sh``, ``notify.sh`` and
-  skills (their targets in ``~/.dotfiles/claude``), and any project's ``.claude/settings*.json``,
-  ``.claude/hooks/`` and ``.mcp.json``
+* writes to any project's ``.claude/settings*.json``, ``.claude/hooks/`` and ``.mcp.json`` also **ask you**. The
+  global files linked from ``~/.dotfiles/claude`` (``~/.claude/CLAUDE.md``, ``statusline.sh``, ``notify.sh``, the
+  skills) don't: a ``~/.dotfiles`` session edits them like any repo file, and other sessions can't write them
 * a session started in an unapproved folder can't use any tool; a missing list or guard error blocks everything
 * Claude can't edit the list, the guard or its settings, and can't run ``claude-approve add|exclude|remove``
   (deny rules + the guard). It may read them where approved (to compare the live hooks with this repo), run the

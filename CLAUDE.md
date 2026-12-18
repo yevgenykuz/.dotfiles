@@ -83,8 +83,9 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   remote is private, commits signed, never stages `.obsidian/`). What could run code there still returns a
   permission "ask": writes under its `.git/` or `.obsidian/`, and git commands other than add/commit/push/pull/
   fetch/rm/mv/restore or with `-c`/`--git-dir`/`--work-tree`/`--exec-path`/`GIT_*`. So do writes
-  to live Claude config: the targets of the symlinked global files above, and any project's
-  `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. It also
+  to any project's `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. The symlinked global files above
+  (CLAUDE.md, statusline.sh, notify.sh, skills) are not asked: a `~/.dotfiles` session edits them like any repo
+  file (the user's choice), and other sessions are denied them as outside their project. It also
   denies `claude-approve add|exclude|remove` in any Bash command (Claude may run `check`/`list`). `risk-guard.py` is a `PreToolUse` hook on Bash: "ask" for installs/pulls,
   builds that may download dependencies (mvn, gradle, go, cargo, dotnet, swift, sbt; offline runs pass), destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
   the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. It parses the command

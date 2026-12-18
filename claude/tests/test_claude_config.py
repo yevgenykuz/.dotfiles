@@ -541,38 +541,46 @@ class DirGuard(unittest.TestCase):
             ("Write", {"file_path": f"{p}/sub/.mcp.json"}, p),
             ("Bash", {"command": "echo '{}' > .mcp.json"}, p),
             ("Bash", {"command": "mkdir -p .claude/hooks"}, p),
-            # the global files, by their link in ~/.claude or their target in the repo (a ~/.dotfiles session)
-            ("Edit", {"file_path": f"{self.home}/.claude/CLAUDE.md"}, self.dot),
-            ("Edit", {"file_path": f"{self.dot}/claude/CLAUDE.md"}, self.dot),
-            ("Edit", {"file_path": f"{self.dot}/claude/statusline.sh"}, self.dot),
-            ("Bash", {"command": "sed -i '' s/a/b/ claude/statusline.sh"}, self.dot),
-            ("Write", {"file_path": f"{self.dot}/claude/skills/s/SKILL.md"}, self.dot),
+            # also in a ~/.dotfiles session, and by a detour through the global files' folder
+            ("Write", {"file_path": f"{self.dot}/.claude/settings.json"}, self.dot),
+            ("Write", {"file_path": f"{self.dot}/claude/../.claude/hooks/x.py"}, self.dot),
+            ("Write", {"file_path": f"{self.dot}/.mcp.json"}, self.dot),
         ]:
             with self.subTest(tool=tool, ti=ti):
                 got, reason = self.run_guard(tool, ti, project)
                 self.assertEqual(got, "ask", reason)
                 self.assertIn("live Claude config", reason)
 
-    def test_notify_sh_not_asked(self):
-        # the user's choice: notify.sh is edited like any repo file in a ~/.dotfiles session, by its repo path or its
-        # link; from any other session it is outside the project and stays denied
-        repo, link = f"{self.dot}/claude/alerts/notify.sh", f"{self.home}/.config/claude-alerts/notify.sh"
-        for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
-                         ("Bash", {"command": "sed -i '' s/a/b/ claude/alerts/notify.sh"})]:
-            with self.subTest(tool=tool, ti=ti):
-                self.assertEqual(self.run_guard(tool, ti, self.dot)[0], "allow")
-        for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
-                         ("Bash", {"command": f"sed -i '' s/a/b/ {repo}"}), ("Bash", {"command": f"cp x {link}"})]:
-            with self.subTest(tool=tool, ti=ti, session="other project"):
-                self.assertEqual(self.run_guard(tool, ti, self.proj)[0], "deny")
-        # its neighbours are unchanged, also from a ~/.dotfiles session: the webhook and re-pointing the link are
-        # outside the project, statusline.sh by a detour still asks
-        alerts = os.path.dirname(link)
-        for want, tool, ti in [("deny", "Write", {"file_path": f"{alerts}/slack_webhook"}),
-                               ("deny", "Bash", {"command": f"ln -sf /bin/sh {link}"}),
-                               ("ask", "Write", {"file_path": f"{self.dot}/claude/alerts/../statusline.sh"})]:
+    def test_global_files_not_asked(self):
+        # the user's choice: the global files symlinked from ~/.dotfiles/claude are edited like any repo file in a
+        # ~/.dotfiles session, by their repo path or their link; from any other session they are outside the
+        # project and stay denied
+        h, d = self.home, f"{self.dot}/claude"
+        files = [(f"{d}/CLAUDE.md", f"{h}/.claude/CLAUDE.md"), (f"{d}/statusline.sh", f"{h}/.claude/statusline.sh"),
+                 (f"{d}/skills/s/SKILL.md", f"{h}/.claude/skills/s/SKILL.md"),
+                 (f"{d}/alerts/notify.sh", f"{h}/.config/claude-alerts/notify.sh")]
+        for repo, link in files:
+            rel = os.path.relpath(repo, self.dot)
+            for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
+                             ("Bash", {"command": f"sed -i '' s/a/b/ {rel}"})]:
+                with self.subTest(tool=tool, ti=ti):
+                    self.assertEqual(self.run_guard(tool, ti, self.dot)[0], "allow")
+            for tool, ti in [("Edit", {"file_path": repo}), ("Write", {"file_path": link}),
+                             ("Bash", {"command": f"sed -i '' s/a/b/ {repo}"}), ("Bash", {"command": f"cp x {link}"}),
+                             ("Bash", {"command": f"sudo env tee {link}"})]:
+                with self.subTest(tool=tool, ti=ti, session="other project"):
+                    self.assertEqual(self.run_guard(tool, ti, self.proj)[0], "deny")
+        # their neighbours are unchanged, also from a ~/.dotfiles session: the webhook, the approved-dirs list, the
+        # live hooks and settings, and re-pointing a link are all outside the project
+        for tool, ti in [("Write", {"file_path": f"{h}/.config/claude-alerts/slack_webhook"}),
+                         ("Bash", {"command": f"ln -sf /bin/sh {h}/.config/claude-alerts/notify.sh"}),
+                         ("Bash", {"command": f"ln -sf /tmp/x {h}/.claude/CLAUDE.md"}),
+                         ("Write", {"file_path": f"{h}/.claude/approved-dirs"}),
+                         ("Write", {"file_path": f"{h}/.claude/settings.json"}),
+                         ("Write", {"file_path": f"{h}/.claude/hooks/dir-guard.py"}),
+                         ("Write", {"file_path": f"{h}/.claude/skills/new/SKILL.md"})]:
             with self.subTest(tool=tool, ti=ti, session="dotfiles"):
-                self.assertEqual(self.run_guard(tool, ti, self.dot)[0], want)
+                self.assertEqual(self.run_guard(tool, ti, self.dot)[0], "deny")
 
     def test_project_store_from_transcript(self):
         # the session's notes under ~/.claude/projects/<project>/ are writable, also for a Remote Control session,

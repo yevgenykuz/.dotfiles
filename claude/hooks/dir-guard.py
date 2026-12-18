@@ -29,11 +29,11 @@ Rules:
     under its .git/ (hooks, config) or .obsidian/ (Obsidian plugins), live config (below), and git commands in it
     other than add/commit/push/pull/fetch/rm/mv/restore, or with -c/--git-dir/--work-tree/--exec-path options or
     GIT_* variables set in the command.
-  * Live Claude config is asked the same way: writes to the files ~/.claude/CLAUDE.md, ~/.claude/statusline.sh and
-    ~/.claude/skills/*/SKILL.md point to (symlinks into ~/.dotfiles/claude, so editing the repo copy changes them at
-    once), and to any project's .claude/settings*.json, .claude/hooks/ and .mcp.json. These still have to pass every
-    other rule (a write outside the session's project is denied). ~/.config/claude-alerts/notify.sh is left out on
-    purpose (the user's choice): a ~/.dotfiles session edits it like any other repo file.
+  * Live Claude config is asked the same way: writes to any project's .claude/settings*.json, .claude/hooks/ and
+    .mcp.json (they can run code). These still have to pass every other rule (a write outside the session's project
+    is denied). The global files symlinked from ~/.dotfiles/claude (~/.claude/CLAUDE.md, statusline.sh, the skills'
+    SKILL.md, ~/.config/claude-alerts/notify.sh) are not asked, on purpose (the user's choice): a ~/.dotfiles session
+    edits them like any other repo file, and every other session is denied them as outside its project.
   * Paths are resolved with realpath, so symlinks and `..` cannot escape.
   * Fails closed: a missing list or any internal error denies the tool call.
 
@@ -51,7 +51,6 @@ Usage:
   dir-guard.py --check P    exit 0 if P is an allowed location, 1 otherwise (prints the reason)
   dir-guard.py --list       show the effective approved / excluded / ignored entries
 """
-import glob
 import json
 import os
 import re
@@ -69,8 +68,6 @@ CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 # Claude's shared knowledge vault: any session writes its notes; its .git/ and .obsidian/ need the user's OK (an "ask")
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
-LIVE_LINKS = [os.path.join(HOME, ".claude", "CLAUDE.md"), os.path.join(HOME, ".claude", "statusline.sh"),
-              os.path.join(HOME, ".claude", "skills", "*", "SKILL.md")]
 BRAIN_ASK = (".git", ".obsidian")  # inside the brain: these hold hooks, git config and plugins, which run code
 # git subcommands that only record or sync notes; any other git command in the brain asks (git config, remote, ...)
 BRAIN_GIT_OK = {"add", "commit", "push", "pull", "fetch", "rm", "mv", "restore"}
@@ -440,10 +437,8 @@ def tool_paths(tool, ti, cwd):
         yield real(base or "/", cwd), False
 
 
-def live_config(p, live):
+def live_config(p):
     """A description if p is live Claude config (asked on write), else None."""
-    if p in live:
-        return "global Claude config"
     parts = p.split(os.sep)
     if parts[-1] == ".mcp.json":
         return "project MCP servers"
@@ -517,7 +512,6 @@ def hook():
             deny(f"session project folder: {r}")
         roots = [project, cwd] + CLAUDE_TMP + extra
         brain_writes, config_writes = [], []
-        live = {os.path.realpath(f) for pattern in LIVE_LINKS for f in (glob.glob(pattern) or [pattern])}
         for p, write in tool_paths(tool, ti, cwd):
             r = verdict(p, rules, extra, write)
             if r:
@@ -526,13 +520,13 @@ def hook():
                 # lower case: macOS volumes are case-insensitive, so brain/.GIT/hooks is brain/.git/hooks
                 if any(under(p.lower(), os.path.join(BRAIN, d).lower()) for d in BRAIN_ASK):
                     brain_writes.append(p)
-                elif live_config(p, live):
-                    config_writes.append(f"{p} ({live_config(p, live)})")
+                elif live_config(p):
+                    config_writes.append(f"{p} ({live_config(p)})")
                 continue
             r = write_verdict(p, roots) if write else None
             if r:
                 deny(r, hint=False)
-            what = live_config(p, live) if write else None
+            what = live_config(p) if write else None
             if what:
                 config_writes.append(f"{p} ({what})")
         # only after every path passed: a call that also breaks a rule is denied, not asked
