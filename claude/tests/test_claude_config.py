@@ -565,6 +565,14 @@ class DirGuard(unittest.TestCase):
                          ("Bash", {"command": f"sed -i '' s/a/b/ {repo}"}), ("Bash", {"command": f"cp x {link}"})]:
             with self.subTest(tool=tool, ti=ti, session="other project"):
                 self.assertEqual(self.run_guard(tool, ti, self.proj)[0], "deny")
+        # its neighbours are unchanged, also from a ~/.dotfiles session: the webhook and re-pointing the link are
+        # outside the project, statusline.sh by a detour still asks
+        alerts = os.path.dirname(link)
+        for want, tool, ti in [("deny", "Write", {"file_path": f"{alerts}/slack_webhook"}),
+                               ("deny", "Bash", {"command": f"ln -sf /bin/sh {link}"}),
+                               ("ask", "Write", {"file_path": f"{self.dot}/claude/alerts/../statusline.sh"})]:
+            with self.subTest(tool=tool, ti=ti, session="dotfiles"):
+                self.assertEqual(self.run_guard(tool, ti, self.dot)[0], want)
 
     def test_project_store_from_transcript(self):
         # the session's notes under ~/.claude/projects/<project>/ are writable, also for a Remote Control session,
