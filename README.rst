@@ -99,6 +99,7 @@ Guided setup
     dotfiles-guide --status   # show the status of every step, change nothing
     dotfiles-guide --new-ssh-key <name>   # macOS: an extra Touch ID SSH key, see `Appendix: Touch ID (macOS)`_
     dotfiles-guide --security             # only the read-only security check (step 10)
+    dotfiles-guide --retire-secrets       # mark step 10's credential findings you revoked; they stop being listed
     dotfiles-guide --iterm2               # macOS: apply the iTerm2 profile and settings (step 12), iTerm2 closed
 
 =====  ===========================  ==============================================================================
@@ -114,7 +115,9 @@ Step   What                         What it does / asks
 4      GitHub                       ``gh auth login`` (browser); work: adds the personal account and switches back;
                                     optionally uploads the GPG key; flags leftover SSH keys
 5      Claude Code + Slack          checks Claude Code and its config; stores the Slack webhook (hidden input,
-                                    mode 600) and sends a test message
+                                    mode 600) and sends a test message, then asks whether it arrived; if not (or
+                                    if you want another one), takes a new webhook and notes the old one as revoked
+                                    once you removed it in Slack
 6      Claude machine notes         writes ``~/.claude/machine.md``: machine description, Slack workspace, and
                                     (work) the GitHub App exception to the commit rules
 7      Claude approved folders      approves ``~/.dotfiles`` / ``~/projects`` and any extra folders, exclusions
@@ -126,7 +129,7 @@ Step   What                         What it does / asks
                                     services, automatic security updates, screen lock (up to 1 min grace), guest
                                     account, auto login. All OSes: SSH client settings and permissions, shell
                                     history, credentials left in shell history or Claude Code's transcripts
-                                    (masked). Changes nothing
+                                    (masked; secrets marked revoked are skipped). Changes nothing
 11     Claude's brain               sets up ``~/projects/brain``, Claude's shared notes across projects (an Obsidian
                                     vault). Personal machines: clones your **private** GitHub repo ``brain`` if it
                                     exists; else creates the vault (README, INDEX, folders, a git repo with a signed
@@ -140,7 +143,8 @@ Step   What                         What it does / asks
 13     Xcode (macOS)                copies the tracked theme (``.local/xcode/Gruvbox Dark.xcworkspacecolortheme``) into
                                     Xcode's theme folder (an edited copy is kept as ``.backup-<date>``) and writes the
                                     chosen Xcode settings, only while Xcode is closed; checks the theme is chosen
-                                    (that part is by hand). See `Appendix: MacOS`_
+                                    (that part is by hand; Xcode 27.3 stores the choice by id, so with other
+                                    custom themes installed it can't tell which). See `Appendix: MacOS`_
 14     Manual leftovers             points to the appendices below
 =====  ===========================  ==============================================================================
 
@@ -188,6 +192,7 @@ Set per-machine git identity
     public-repo-check --scan origin/main..HEAD          # scan commits by hand
     secret-scan --staged                                 # scan staged changes by hand
     secret-scan --files ~/.zsh_history ~/.claude         # credentials in local files (values masked)
+    secret-scan --list ~/.zsh_history ~/.claude          # the same as label, place, masked value, sha256, revoked
     git commit --no-verify / git push --no-verify        # skip once
     git config --add public-repo-check.allow '<regex>'   # allow a pattern (in one repo, or --global)
     git config hook.public-repo-check.enabled false      # turn it off in one repo
@@ -233,6 +238,8 @@ Files
   template: ``claude/settings.machine.json.example``
 * ``~/.claude/approved-dirs`` - **not tracked**: folders Claude may work in (``claude-approve``)
 * ``~/.config/claude-alerts/slack_webhook`` - **not tracked, secret**: the Slack webhook URL (mode 600)
+* ``~/.config/dotfiles/retired-secrets`` - **not tracked**: sha256 of secrets you revoked (never the values);
+  ``secret-scan --files`` skips their copies. Written by ``dotfiles-guide`` (step 5, ``--retire-secrets``)
 
 | After changing anything under ``claude/`` or ``settings.machine.json``: ``bash ~/.dotfiles/install.sh --claude-only``.
 | Never synced: ``~/.claude.json`` (account/login), ``~/.claude/projects/`` (transcripts, memory), ``history.jsonl``,

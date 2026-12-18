@@ -9,6 +9,7 @@
 #   ~/.gitconfig.local                       this machine's git identity   (step 3)
 #   ~/.gitconfig.work-repos                  work-repo-only git settings   (step 3)
 #   ~/.config/claude-alerts/slack_webhook    Slack webhook URL (secret)    (step 5)
+#   ~/.config/dotfiles/retired-secrets       sha256 of revoked secrets     (step 5, --retire-secrets)
 #   ~/.claude/machine.md                     per-machine Claude notes      (step 6)
 #   ~/.claude/approved-dirs                  folders Claude may work in    (step 7, via claude-approve)
 #   /etc/pam.d/sudo_local                    Touch ID for sudo (macOS)     (step 9, via sudo)
@@ -27,6 +28,8 @@
 #   dotfiles-guide --new-ssh-key <name>   macOS: an extra Touch ID SSH key ssh-<name> for the hosts you name
 #                                         (step 9 already makes the default one-per-machine key)
 #   dotfiles-guide --security    only the read-only security check (step 10)
+#   dotfiles-guide --retire-secrets   go through step 10's credential findings and mark the ones you revoked,
+#                                     so the check stops listing them (only their sha256 is kept)
 #   dotfiles-guide --iterm2      macOS: apply the iTerm2 profile and settings (step 12); run with iTerm2 closed
 set -uo pipefail
 
@@ -36,6 +39,7 @@ PERSONAL_GH="yevgenykuz"                       # personal GitHub account (matche
 WORK_DIR_GLOB="~/projects/work/"               # work repos live here (for ~/.gitconfig.work-repos)
 ROLE_FILE="$HOME/.config/dotfiles/role"
 WEBHOOK="$HOME/.config/claude-alerts/slack_webhook"
+RETIRED_SECRETS="$HOME/.config/dotfiles/retired-secrets"   # sha256 of revoked secrets; secret-scan skips them
 MACHINE_MD="$HOME/.claude/machine.md"
 APPROVED="$HOME/.claude/approved-dirs"
 APPROVE="$DOTFILES/scripts/claude-approve"
@@ -370,7 +374,53 @@ step_github() {
 }
 
 # ---------------------------------------------------------------------------- 5. Claude Code + Slack
-send_test() { "$HOME/.config/claude-alerts/notify.sh" "dotfiles-guide test from $(hostname -s)" && ok "sent - check the channel"; }
+# notify.sh exits 0 even when Slack refuses the message (it must never fail a hook), so only you can tell
+# whether the test arrived: test_webhook asks. -> 0 if it arrived.
+test_webhook() {
+  "$HOME/.config/claude-alerts/notify.sh" "dotfiles-guide test from $(hostname -s)" || true
+  info "test message sent."
+  ask "Did it arrive in your Slack alerts channel?" y && { ok "webhook works"; return 0; }
+  todo "the test message didn't arrive"
+  return 1
+}
+write_webhook() {  # write_webhook <url>: the secret file, mode 600, with its header
+  local workspace
+  workspace="$( [ "$(role)" = work ] && echo work || echo personal )"
+  mkdir -p "$(dirname "$WEBHOOK")" && chmod 700 "$(dirname "$WEBHOOK")"
+  (umask 077
+   { echo "# ~/.config/claude-alerts/slack_webhook - SECRET. Untracked, mode 600: never commit, print or share it."
+     echo "# Slack incoming-webhook URL of the private alerts channel in the $workspace Slack workspace."
+     echo "# Read by notify.sh (first https:// line). Written by dotfiles-guide (step 5) on $TODAY."
+     echo "$1"
+   } > "$WEBHOOK")
+}
+read_webhook_url() {  # -> echoes the pasted URL (hidden while typed), or nothing if it isn't a Slack webhook
+  local url=""
+  read -r -s -p "  Webhook URL (hidden): " url || url=""; echo >&2
+  url="$(printf '%s' "$url" | tr -d '[:space:]')"
+  [[ "$url" == https://hooks.slack.com/* ]] && printf '%s' "$url"
+}
+replace_webhook() {  # the configured webhook doesn't work, or you want another: paste a new one, retire the old
+  local url old_hashes
+  info "Make a new one: api.slack.com/apps > your app > Incoming Webhooks > Add New Webhook > pick the channel."
+  url="$(read_webhook_url)"
+  if [ -z "$url" ]; then todo "not a Slack webhook URL, kept the old one"; LEFT+=("Slack webhook"); return 1; fi
+  old_hashes="$("$DOTFILES/scripts/secret-scan" --list "$WEBHOOK" | cut -f4)"
+  write_webhook "$url" && ok "new webhook saved"
+  if test_webhook; then
+    if [ -n "$old_hashes" ]; then
+      info "Remove the old webhook in Slack (api.slack.com/apps > your app > Incoming Webhooks > Remove) so it"
+      info "stops working. Old copies of it (shell history, Claude transcripts) are then harmless."
+      if ask "Is the old webhook removed in Slack (or will you remove it now)?" y; then
+        retire_secrets $old_hashes && ok "old webhook noted as revoked: the security check (step 10) skips it"
+      else
+        info "Not marked as revoked: step 10 keeps listing copies of it."
+      fi
+    fi
+  else
+    LEFT+=("Slack webhook")
+  fi
+}
 step_claude() {
   step "5. Claude Code and Slack alerts"
   if have claude || [ -x "$HOME/.local/bin/claude" ]; then ok "Claude Code installed"
@@ -385,7 +435,16 @@ step_claude() {
   if grep -q '^https://' "$WEBHOOK" 2>/dev/null; then
     ok "Slack webhook configured ($(stat -c '%a' "$WEBHOOK" 2>/dev/null || stat -f '%Lp' "$WEBHOOK") perms)"
     [ $STATUS_ONLY = 1 ] && return
-    ask "Send a test message?" n && send_test
+    if ask "Send a test message?" n; then
+      if test_webhook; then
+        ask "Replace it with a new webhook anyway?" n || return
+      else
+        ask "Set a new webhook now?" y || { LEFT+=("Slack webhook"); return; }
+      fi
+    else
+      ask "Replace it with a new webhook?" n || return
+    fi
+    replace_webhook
     return
   fi
   todo "no Slack webhook: Claude can't reach your phone"
@@ -394,20 +453,11 @@ step_claude() {
   info "channel > copy the https://hooks.slack.com/... URL. The URL is a secret; it is stored only in"
   info "$WEBHOOK (mode 600) and never printed."
   offer "Slack webhook" "Paste the webhook URL now?" || return
-  local url="" workspace
-  read -r -s -p "  Webhook URL (hidden): " url || url=""; echo
-  url="$(printf '%s' "$url" | tr -d '[:space:]')"
-  if [[ "$url" != https://hooks.slack.com/* ]]; then todo "not a Slack webhook URL, skipped"; LEFT+=("Slack webhook"); return; fi
-  workspace="$( [ "$(role)" = work ] && echo work || echo personal )"
-  mkdir -p "$(dirname "$WEBHOOK")" && chmod 700 "$(dirname "$WEBHOOK")"
-  (umask 077
-   { echo "# ~/.config/claude-alerts/slack_webhook - SECRET. Untracked, mode 600: never commit, print or share it."
-     echo "# Slack incoming-webhook URL of the private alerts channel in the $workspace Slack workspace."
-     echo "# Read by notify.sh (first https:// line). Written by dotfiles-guide (step 5) on $TODAY."
-     echo "$url"
-   } > "$WEBHOOK")
-  ok "saved"
-  ask "Send a test message?" y && send_test
+  local url
+  url="$(read_webhook_url)"
+  if [ -z "$url" ]; then todo "not a Slack webhook URL, skipped"; LEFT+=("Slack webhook"); return; fi
+  write_webhook "$url" && ok "saved"
+  ask "Send a test message?" y && { test_webhook || LEFT+=("Slack webhook"); }
 }
 
 # ------------------------------------------------------------------------ 6. Claude notes for this machine
@@ -671,23 +721,60 @@ history_hygiene() {
   else sec_todo "zsh saves every command in ~/.zsh_history" "re-link ~/.zshrc from the dotfiles (setopt HIST_IGNORE_SPACE)"; fi
   info "To keep a secret out of shell history, start the command with a space."
 }
-local_secrets() {  # credentials left in shell history and Claude Code's local data (values are masked)
-  local targets=() f out
+secret_scan_targets() {  # shell history and Claude Code's local data, minus its config and login
+  local f
   for f in "$HOME/.zsh_history" "$HOME/.bash_history" "$HOME"/.claude/*; do
     [ -e "$f" ] || continue
     case "$(basename "$f")" in   # skip config, and where Claude Code keeps its own login on Linux
       settings*.json|.credentials.json|approved-dirs|hooks|CLAUDE.md|machine.md|statusline.sh) continue ;;
     esac
-    targets+=("$f")
+    printf '%s\n' "$f"
   done
+}
+local_secrets() {  # credentials left in shell history and Claude Code's local data (values are masked)
+  local targets=() f out
+  while IFS= read -r f; do targets+=("$f"); done < <(secret_scan_targets)
   [ ${#targets[@]} -gt 0 ] || return 0
+  # transcripts are kept on purpose (cleanupPeriodDays): the fix is to revoke the secret, not to delete them
   if out="$("$DOTFILES/scripts/secret-scan" --files "${targets[@]}")"; then
     ok "no credentials found in shell history or Claude Code's transcripts and caches"
+    [ -z "$out" ] || echo "$out" | sed "s#$HOME#~#g"
   else
     sec_todo "credentials found in local files (values masked):" \
-      "rotate any that are real, then delete the line, or the transcript (~/.claude/projects/<project>/<session>.jsonl)"
+      "revoke (rotate) any that are real, then mark them revoked: dotfiles-guide --retire-secrets"
     echo "$out" | sed "s#$HOME#~#g"
   fi
+}
+retire_secrets() {  # retire_secrets <sha256>...: note revoked secrets (hashes only, never values), once each
+  local h
+  mkdir -p "$(dirname "$RETIRED_SECRETS")"
+  [ -f "$RETIRED_SECRETS" ] || (umask 077
+    { echo "# ~/.config/dotfiles/retired-secrets - untracked, written by dotfiles-guide (step 5, --retire-secrets)."
+      echo "# sha256 of secrets you revoked (one per line; never the values). secret-scan --files skips their"
+      echo "# copies, e.g. in shell history or Claude transcripts. Delete a line to see that finding again."
+    } > "$RETIRED_SECRETS")
+  for h in "$@"; do
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || continue
+    grep -qx "$h" "$RETIRED_SECRETS" || echo "$h" >> "$RETIRED_SECRETS"
+  done
+}
+retire_secrets_walk() {  # dotfiles-guide --retire-secrets
+  local targets=() f label loc masked hash old seen=" " n=0
+  bold "Mark revoked secrets (step 10 then stops listing their copies)"
+  if ! { : </dev/tty; } 2>/dev/null; then todo "needs a terminal to ask: run it in your own terminal"; return 1; fi
+  info "Answer y only for a secret that no longer works (you revoked or rotated it). Only its sha256 is kept."
+  while IFS= read -r f; do targets+=("$f"); done < <(secret_scan_targets)
+  [ ${#targets[@]} -gt 0 ] || { ok "nothing to scan"; return 0; }
+  # findings first, then questions: read answers from the terminal, not from the scan's output
+  while IFS=$'\t' read -r label loc masked hash old; do
+    [ "$old" = 1 ] && continue
+    case "$seen" in *" $hash "*) continue ;; esac   # the same secret in several places: ask once
+    seen="$seen$hash "
+    n=$((n + 1))
+    todo "$label $masked, first seen at $(echo "$loc" | sed "s#$HOME#~#")"
+    if ask "Revoked (no longer works)?" n </dev/tty; then retire_secrets "$hash" && ok "marked revoked"; fi
+  done < <("$DOTFILES/scripts/secret-scan" --list "${targets[@]}")
+  [ $n -gt 0 ] || ok "no findings left to mark"
 }
 step_security() {
   step "10. Security check (read only)"
@@ -949,13 +1036,28 @@ XCODE_THEME_NAME="Gruvbox Dark"
 XCODE_THEME="$DOTFILES/.local/xcode/$XCODE_THEME_NAME.xcworkspacecolortheme"
 XCODE_SETTINGS=(  # "key type value", Settings > ... (added as they are chosen)
 )
-xcode_theme_chosen() {  # is the theme Xcode's dark-appearance theme? (by hand: Settings > Appearance > Theme)
+# Xcode's dark-appearance theme (by hand: Settings > Appearance > Theme). It is in DVTWorkspaceThemeSettings,
+# JSON: {"dark": {"default": {}}} until a theme is chosen. Xcode 27.0 named the theme there; 27.3 stores
+# {"savedRecipe": {"_0": "<UUID>"}}, and that UUID is not in the theme file nor derived from its name, so a
+# saved theme counts as ours when ours is the only theme in the themes folder.
+# -> prints chosen | other (a saved theme, but not only ours is installed: can't tell which) | none
+xcode_theme_choice() {
+  local only_ours=0 n
+  n="$(find "$XCODE_THEMES" -maxdepth 1 \( -name '*.xcworkspacecolortheme' -o -name '*.xccolortheme' \) 2>/dev/null | wc -l)"
+  [ "$n" -eq 1 ] && [ -f "$XCODE_THEMES/$XCODE_THEME_NAME.xcworkspacecolortheme" ] && only_ours=1
   defaults export "$XCODE_DOMAIN" - 2>/dev/null | python3 -c 'import json, plistlib, sys
+name, only_ours = sys.argv[1], sys.argv[2] == "1"
 try:
-    dark = json.loads(plistlib.loads(sys.stdin.buffer.read())["DVTWorkspaceThemeSettings"]).get("dark")
+    raw = plistlib.loads(sys.stdin.buffer.read())["DVTWorkspaceThemeSettings"]
+    dark = json.loads(raw.decode() if isinstance(raw, bytes) else raw).get("dark") or {}
 except Exception:
-    sys.exit(1)
-sys.exit(0 if sys.argv[1] in json.dumps(dark) else 1)' "$XCODE_THEME_NAME"
+    print("none"); sys.exit()
+if name in json.dumps(dark):
+    print("chosen")
+elif "savedRecipe" in dark:
+    print("chosen" if only_ours else "other")
+else:
+    print("none")' "$XCODE_THEME_NAME" "$only_ours"
 }
 step_xcode() {
   step "13. Xcode (macOS)"
@@ -986,12 +1088,15 @@ step_xcode() {
       done
     fi
   fi
-  if xcode_theme_chosen; then ok "theme '$XCODE_THEME_NAME' chosen"
-  else
+  case "$(xcode_theme_choice)" in
+    chosen) ok "theme '$XCODE_THEME_NAME' chosen" ;;
+    other) info "a custom theme is chosen; Xcode stores it by id, so the guide can't tell whether it's"
+           info "'$XCODE_THEME_NAME' (other themes are installed too). Check Settings > Appearance > Theme." ;;
+    *)
     todo "theme not chosen yet: Xcode > Settings > Appearance: Dark, then Theme > Choose... > $XCODE_THEME_NAME"
     info "(not Import...: in Xcode 27.0 it reads this file as an old theme and uses default colors)"
-    LEFT+=("Xcode theme choice")
-  fi
+    LEFT+=("Xcode theme choice") ;;
+  esac
 }
 
 # ------------------------------------------------------------------------------------ 14. manual steps
@@ -1050,6 +1155,7 @@ new_ssh_key() {
 # --------------------------------------------------------------------------------------------------- main
 if [ "${1:-}" = "--new-ssh-key" ]; then new_ssh_key "${2:-}"; exit $?; fi
 if [ "${1:-}" = "--security" ]; then step_security; exit $(( SEC_OPEN > 0 )); fi
+if [ "${1:-}" = "--retire-secrets" ]; then retire_secrets_walk; exit $?; fi
 if [ "${1:-}" = "--iterm2" ]; then iterm_apply; exit $?; fi
 bold "dotfiles guided setup$( [ $STATUS_ONLY = 1 ] && echo ' (status only, nothing changes)')"
 info "Re-run any time: dotfiles-guide  |  status only: dotfiles-guide --status"
