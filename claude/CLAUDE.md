@@ -64,8 +64,8 @@
   `[[name]]` links, one fact each (update rather than duplicate), a line each in `INDEX.md`:
   `- [Title](folder/note.md) — hook`.
 - Keep it current on your own, from every session, like your memory: add, fix or delete notes without
-  asking, then run `brain-sync -m "Subject" -m "- body"` (any folder; checks the repo is private, commits
-  signed, pushes). Tell me in one line what changed. Check for lessons before suggesting `/clear` and before
+  asking, then run `brain-sync -m "Subject" -m "- body"` on its own (any folder; commits signed,
+  pushes). Tell me in one line what changed. Check for lessons before suggesting `/clear` and before
   saving a project memory. Its `.git/` and `.obsidian/` still need my OK.
 
 ## Working folders

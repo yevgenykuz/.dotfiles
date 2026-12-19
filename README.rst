@@ -344,7 +344,7 @@ Approved folders
   commands (``rm``, ``mv``, ``cp``, ``mkdir``, ``tee``, ``sed -i``, ...) and non-read-only ``git`` commands are
   checked by best effort. A change another project needs is made from a session in that project
 * the brain (``~/projects/brain``) is the exception: any session writes its notes without asking, and Claude
-  commits and pushes them with ``brain-sync`` (checks the repo is private first). Writes under its ``.git/`` or
+  commits and pushes them with ``brain-sync``. Writes under its ``.git/`` or
   ``.obsidian/`` (hooks, git config, plugins) and other git commands there still **ask you**
 * writes to any project's ``.claude/settings*.json``, ``.claude/hooks/`` and ``.mcp.json`` also **ask you**. The
   global files linked from ``~/.dotfiles/claude`` (``~/.claude/CLAUDE.md``, ``statusline.sh``, ``notify.sh``, the
@@ -376,8 +376,8 @@ Brain (shared notes)
 | Every session loads only its ``INDEX.md`` (one line per note, imported by ``~/.claude/CLAUDE.md``) and reads a
   note when its topic comes up. Rules that must always apply stay in ``CLAUDE.md``; facts about one project stay
   in that project's memory.
-| Claude writes notes there without asking, from any session, and commits and pushes them with ``brain-sync``
-  (it checks the repo is private). Writes under its ``.git/`` or ``.obsidian/`` still ask you.
+| Claude writes notes there without asking, from any session, and commits and pushes them with
+  ``brain-sync``. Writes under its ``.git/`` or ``.obsidian/`` still ask you.
 | On a personal machine it is pushed to a **private** repo of the personal GitHub account (keep it private:
   ``public-repo-check`` only scans public repos). A work machine keeps its own vault, never pushed there.
 | Obsidian (``brew install --cask obsidian``, in ``install.sh`` on macOS): "Open folder as vault" > ``~/projects/brain``.

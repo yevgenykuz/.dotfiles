@@ -1274,7 +1274,7 @@ class UsageReport(unittest.TestCase):
 
 
 class BrainSync(unittest.TestCase):
-    """scripts/brain-sync against a throwaway brain, a local bare remote and a fake gh (no network)."""
+    """scripts/brain-sync against a throwaway brain and a local bare remote (no network)."""
     SCRIPT = os.path.join(REPO, "scripts", "brain-sync")
 
     def setUp(self):
@@ -1286,11 +1286,8 @@ class BrainSync(unittest.TestCase):
         with open(j("gitconfig"), "w") as f:
             f.write("[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n"
                     "[init]\n\tdefaultBranch = main\n")
-        self.vis = j("visibility")
-        with open(self.vis, "w") as f:
-            f.write("PRIVATE")
-        with open(j("bin", "gh"), "w") as f:  # gh repo view <url> --json visibility -q .visibility
-            f.write(f"#!/bin/sh\ncat '{self.vis}'\n")
+        with open(j("bin", "gh"), "w") as f:  # brain-sync doesn't ask GitHub anything: a call fails the test
+            f.write("#!/bin/sh\nexit 99\n")
         os.chmod(j("bin", "gh"), 0o755)
         self.env = dict(os.environ, HOME=self.tmp, GIT_CONFIG_GLOBAL=j("gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                         CLAUDE_BRAIN_DIR=self.brain, PATH=f"{self.bin}:{os.environ['PATH']}")
@@ -1324,13 +1321,12 @@ class BrainSync(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("nothing to push", r.stdout)
 
-    def test_public_remote_refused(self):
-        with open(self.vis, "w") as f:
-            f.write("PUBLIC")
+    def test_no_remote(self):
+        self.git("-C", self.brain, "remote", "remove", "origin")
+        self.write("a.md", "a\n")
         r = self.run_sync("-m", "Add a note")
-        self.assertEqual(r.returncode, 3)
-        self.assertEqual(self.git("-C", self.brain, "status", "--porcelain").count("??"), 1)  # nothing committed
-        self.assertEqual(self.git("-C", self.remote, "branch").strip(), "")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no origin remote", r.stderr)
 
     def test_only_message_options(self):
         self.write("a.md", "a\n")

@@ -91,8 +91,8 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   dir); images pasted into a prompt (`pasted-image-*` one folder below macOS's `DARWIN_USER_TEMP_DIR`)
   are readable, never writable; its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
   `$CLAUDE_BRAIN_DIR`) is writable from any session without asking, so Claude keeps it current on its own and
-  commits/pushes it with `scripts/brain-sync` (sandbox-excluded and allowed in `settings.base.json`; it checks the
-  remote is private, commits signed, never stages `.obsidian/`). What could run code there still returns a
+  commits/pushes it with `scripts/brain-sync` (sandbox-excluded and allowed in `settings.base.json`; it commits
+  signed and never stages `.obsidian/`). What could run code there still returns a
   permission "ask": writes under its `.git/` or `.obsidian/`, and git commands other than add/commit/push/pull/
   fetch/rm/mv/restore or with `-c`/`--git-dir`/`--work-tree`/`--exec-path`/`GIT_*`. So do writes
   to any project's `.claude/settings*.json`, `.claude/hooks/` and `.mcp.json`. The symlinked global files above
