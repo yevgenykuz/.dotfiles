@@ -19,6 +19,9 @@
 ## Working in steps
 - Check the current state read-only before changing it.
 - Work in small steps; run the tests that cover each one.
+- For anything the system renders (widgets, UI, generated images): first make one obvious throwaway change
+  (e.g. a bright red background) and check it shows on screen, so you know edits reach the screen. Only then
+  tune real values, and measure every dimension (theirs and ours) in one table before changing any of them.
 - Lean code: reuse what the repo and standard library have; make the smallest change that works; no new
   dependency without asking.
 - Keep command output short: quiet test flags, `tail`/`grep` long logs; never dump whole files or logs.
