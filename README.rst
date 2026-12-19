@@ -236,9 +236,9 @@ Files
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack (run by ``Notification`` hooks)
 * ``~/.claude/skills/<name>/SKILL.md`` - **symlink** (in a real folder): skills from ``claude/skills/``, loaded
-  only when needed - ``public-push-review`` (the review before pushing to a public repo) and ``retro`` (three lines
-  on what went wrong in a session, appended to the brain's ``retros/YYYY-MM.md`` at wrap-up) and ``my-writing``
-  (edits text you'll publish to your rules in the brain's ``me/writing-style.md`` and strips common AI tells)
+  only when needed - ``public-push-review`` (the review before pushing to a public repo) and ``retro`` (what went
+  wrong in a session and a review of its failed commands with how to prevent each, appended to the brain's
+  ``retros/YYYY-MM.md`` at wrap-up) and ``my-writing`` (edits text you'll publish to your rules in the brain's ``me/writing-style.md`` and strips common AI tells)
 * ``~/Library/LaunchAgents/local.dotfiles.claude-usage-report.plist`` - **generated, macOS**: runs
   ``claude-usage-report`` on Mondays at 09:00 - tokens per project over the last 7 days from the local session logs,
   plus the week's retros, posted to Slack through ``notify.sh`` (no Claude tokens; ``--dry-run`` prints it instead).

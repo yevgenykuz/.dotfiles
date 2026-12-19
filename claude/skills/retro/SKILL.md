@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Write a three-line retrospective of this session to the brain (what the user corrected, what went wrong, one rule idea) and push it with brain-sync. Use at wrap-up, before suggesting /clear, or when the user types /retro.
+description: Write a short retrospective of this session to the brain (what the user corrected, what went wrong, one rule idea, and a review of every failed command with how to prevent it) and push it with brain-sync. Use at wrap-up, before suggesting /clear, or when the user types /retro.
 ---
 <!-- ~/.dotfiles/claude/skills/retro/SKILL.md -> symlinked to ~/.claude/skills/retro/SKILL.md by install.sh.
      The weekly scripts/claude-usage-report adds the week's entries to its Slack summary, and they feed CLAUDE.md
@@ -16,9 +16,18 @@ Look back over this session and append one entry to `<brain>/retros/YYYY-MM.md` 
 - Corrected: <what the user corrected or had to repeat, or "nothing">
 - Went wrong: <a mistake, blocked step or wasted effort, or "nothing">
 - Rule idea: <one rule change for CLAUDE.md or a skill that would have helped, or "none">
+- Failed commands: <how many, or "none">
+  - `<the command, shortened>`: <what happened and why> -> <how to prevent it>
 ```
 
-- Three lines, one short sentence each. Facts from this session only; no guesses about other sessions.
+- The first three lines: one short sentence each. Facts from this session only; no guesses about other sessions.
+- Failed commands: go through the whole session and list every tool call that failed or was refused: a non-zero
+  exit you didn't expect, a hook or guard denial, a sandbox block, a timeout, a test that failed on the first run.
+  Leave out deliberate checks, where failing was the answer you wanted. For each, give the cause you found, not
+  a guess (say "cause unknown" if you didn't find it), and one concrete prevention: a command shape, a rule, a
+  test or a guard/settings change, and say whether it is a habit for you or a change the user would approve.
+  Group repeats of the same failure on one line with a count.
 - The brain rules apply: no secrets, hostnames, or work or customer names.
 - Don't change CLAUDE.md or other rules here: a rule idea is a suggestion for the user to approve later.
-- Then run `brain-sync -m "Add retro for <project>" -m "- <one line>"` and tell the user the entry in one line.
+- Then run `brain-sync -m "Add retro for <project>" -m "- <one line>"`. Tell the user the entry in one line,
+  then the failed-commands review as a numbered list, each with its prevention, marking which need their OK.
