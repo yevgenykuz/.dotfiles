@@ -21,7 +21,9 @@ Rules:
     <DARWIN_USER_TEMP_DIR>/<one folder>/pasted-image-*.png (or .jpg/.jpeg/.gif/.webp). Nothing else there is allowed.
   * The guard, its list, and Claude's user settings are never written (reading them follows the approved-folder
     rules, so comparing the live hooks with the repo works). Claude may run the read-only
-    `claude-approve check|list`; `claude-approve add|exclude|remove` in a Bash command is always denied.
+    `claude-approve check|list` on any folder (only by that bare name, without a prefix command or VAR=, and only
+    when every mention of it in the command is such a call and nothing sets PATH, sources or evals code);
+    `claude-approve add|exclude|remove` in a Bash command is always denied.
   * Writes stay in the session's project: the folder it started in (CLAUDE_PROJECT_DIR, which Claude Code
     sets for hooks), its current folder, and the two built-in allowances above. Other approved folders are
     read-only. Writes are: Edit/MultiEdit/Write/NotebookEdit, and in Bash, output redirects, the targets of
@@ -103,6 +105,16 @@ GIT_READ = {None, "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-
             "for-each-ref", "name-rev", "merge-base", "whatchanged", "var"}
 # claude-approve's list-changing subcommands are the user's alone; anywhere in a command, any path to the script
 APPROVE_CHANGE = re.compile(r"claude-approve[\"']?\s+[\"']?(add|exclude|remove)\b")
+# what could make `claude-approve` another program: a changed PATH, or code run from a file or a string (source, .,
+# eval) that may define a function of that name; other definitions (function, alias, hash, zsh's functions[...])
+# name it, which approve_calls_only() catches
+APPROVE_RISKY = re.compile(r"\bPATH=|\b(source|eval)\b|(^|[\s;&|(])\.\s")
+
+
+def approve_calls_only(cmd, segments):
+    """True when every mention of claude-approve in cmd is a `claude-approve check|list` call by that bare name."""
+    calls = sum(1 for seg in segments if seg[:1] == ["claude-approve"] and seg[1:2] in (["check"], ["list"]))
+    return not APPROVE_RISKY.search(cmd) and cmd.count("claude-approve") == calls
 
 
 def real(p, cwd):
@@ -320,8 +332,9 @@ def bash_paths(cmd, cwd):
             seg.append(tok)
     segments.append(seg)
     cur, env = cwd, {}
+    approve_ok = approve_calls_only(cmd, segments)
     for seg in segments:
-        found, cur = segment_paths(seg, cur, env)
+        found, cur = segment_paths(seg, cur, env, approve_ok)
         yield from found
 
 
@@ -344,10 +357,11 @@ def is_assignment(tok):
     return "=" in tok and not tok.startswith("=") and tok.split("=", 1)[0].isidentifier()
 
 
-def segment_paths(seg, cur, env=None):
-    """Paths of one simple command: ([(path, is_write)], working dir after it). env: variables set so far."""
+def segment_paths(seg, cur, env=None, approve_ok=False):
+    """Paths of one simple command: ([(path, is_write)], working dir after it). env: variables set so far.
+    approve_ok: nothing in the whole command could make `claude-approve` another program (approve_calls_only)."""
     env = {} if env is None else env
-    found, words, name, redirect, prefix, value = [], [], None, None, None, False
+    found, words, name, redirect, prefix, value, program = [], [], None, None, None, False, None
     for tok in seg:  # collect redirect targets, skip VAR=value and prefix commands, find the program
         tok = expand_vars(tok, env)
         if is_assignment(tok) and (name is None or name in ("export", "local", "readonly", "declare")):
@@ -372,13 +386,16 @@ def segment_paths(seg, cur, env=None):
             if os.path.basename(tok) in PREFIX_CMDS:
                 prefix = os.path.basename(tok)
             elif tok not in SHELL_KEYWORDS:
-                name = os.path.basename(tok)  # the program itself is not checked
+                name, program = os.path.basename(tok), tok  # the program itself is not checked
         else:
             words.append(tok)
     writes = write_args(name, words)
     new_cur = cur
     if name in ("echo", "printf"):  # their arguments are text, never files read (redirect targets are checked above)
         words = []
+    if (approve_ok and program == "claude-approve" and prefix is None and words and words[0] in ("check", "list")
+            and not any(is_assignment(t) for t in seg)):
+        words = []  # it only compares the folder with the list (the message for a denied folder tells Claude to run it)
     for i, w in enumerate(words):
         is_cd = name == "cd" and i == 0
         for j, part in enumerate(w.split("=")):

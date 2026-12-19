@@ -581,6 +581,29 @@ class DirGuard(unittest.TestCase):
             return out["permissionDecision"], out["permissionDecisionReason"]
         return "allow", ""
 
+    def test_approve_check_takes_any_folder(self):
+        # the message for a denied folder tells Claude to run `claude-approve check <dir>`; that folder is outside the
+        # approved ones by definition, so the guard blocked its own advice. Only the real program, by its bare name.
+        p, x = self.proj, "/etc/hosts"
+        for cmd in (f"claude-approve check {x}", "claude-approve list", f"claude-approve check ~/Library/Developer/x",
+                    f"claude-approve list; claude-approve check {x}", f"claude-approve check '{x}'",
+                    f"claude-approve check {x} 2>&1"):
+            with self.subTest(allowed=cmd):
+                self.assertEqual(self.run_guard("Bash", {"command": cmd}, p)[0], "allow")
+        for cmd in (f"./claude-approve check {x}", f"{p}/claude-approve check {x}", f"/tmp/claude-approve check {x}",
+                    f"claude-approve() {{ cat $2; }}; claude-approve check {x}",
+                    f"function claude-approve {{ cat $2; }}; claude-approve check {x}",
+                    f"alias claude-approve=cat; claude-approve check {x}", f"hash -p /bin/cat claude-approve; claude-approve check {x}",
+                    f"functions[claude-approve]='cat $2'; claude-approve check {x}",
+                    f"PATH=.:$PATH claude-approve check {x}", f"export PATH=.:$PATH; claude-approve check {x}",
+                    f"source ./a.sh; claude-approve check {x}", f". ./a.sh; claude-approve check {x}",
+                    f"eval x; claude-approve check {x}", f"X=1 claude-approve check {x}",
+                    f"sudo claude-approve check {x}", f"env claude-approve check {x}", f"command claude-approve check {x}",
+                    f"claude-approve check {x}; cat {x}", f"claude-approve check {x} > {self.other}/out",
+                    f"claude-approve status {x}", f"claude-approve check $(cat {x})", f"cat {x} | claude-approve check {x}"):
+            with self.subTest(blocked=cmd):
+                self.assertNotEqual(self.run_guard("Bash", {"command": cmd}, p)[0], "allow")
+
     def test_shell_keywords_are_not_programs(self):
         # in `do rm x` the program is rm: once `do` was taken for it, rm's target was checked as a read, and a
         # program path after it (/usr/bin/python3) as a file outside the approved folders
