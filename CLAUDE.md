@@ -88,7 +88,8 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   on main and installs nothing unless every file matches, so a guard or settings change goes live only once pushed. `dir-guard.py` is a
   fail-closed `PreToolUse` hook confining Claude to `~/.claude/approved-dirs`, and writes to the session's
   project (`CLAUDE_PROJECT_DIR` or the current folder, plus its `~/.claude/projects` folder and Claude's temp
-  dir); its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
+  dir); images pasted into a prompt (`pasted-image-*` one folder below macOS's `DARWIN_USER_TEMP_DIR`)
+  are readable, never writable; its Bash checks are heuristic. The brain vault (`~/projects/brain`, or
   `$CLAUDE_BRAIN_DIR`) is writable from any session without asking, so Claude keeps it current on its own and
   commits/pushes it with `scripts/brain-sync` (sandbox-excluded and allowed in `settings.base.json`; it checks the
   remote is private, commits signed, never stages `.obsidian/`). What could run code there still returns a

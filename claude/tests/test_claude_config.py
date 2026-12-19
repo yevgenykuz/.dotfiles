@@ -518,8 +518,9 @@ class DirGuard(unittest.TestCase):
         with open(self.list, "w") as f:
             f.write(f"{j('projects')}\n{self.dot}\n")
 
-    def run_guard(self, tool, tool_input, project, transcript=None):
-        env = dict(os.environ, HOME=self.home, CLAUDE_DIR_GUARD_LIST=self.list, CLAUDE_PROJECT_DIR=project)
+    def run_guard(self, tool, tool_input, project, transcript=None, env=None):
+        env = dict(os.environ, HOME=self.home, CLAUDE_DIR_GUARD_LIST=self.list, CLAUDE_PROJECT_DIR=project,
+                   **(env or {}))
         env.pop("CLAUDE_BRAIN_DIR", None)
         data = {"tool_name": tool, "tool_input": tool_input, "cwd": project}
         if transcript:
@@ -578,6 +579,57 @@ class DirGuard(unittest.TestCase):
         with open(self.list, "a") as f:
             f.write(f"!{xc}/Contents/Developer\n")
         self.assertEqual(self.run_guard("Read", {"file_path": f"{xc}/Contents/Developer/x"}, p)[0], "deny")
+
+    def test_pasted_images_read_only(self):
+        # images pasted into a prompt live in macOS's user temp dir: readable, never written, nothing else there
+        t = os.path.realpath(tempfile.mkdtemp(dir=self.home))  # stands in for /var/folders/.../T
+        d = os.path.join(t, "DB9B4819-072B-4497-8FED-7B5220C8198D-52758-000003C0C823AFC0")
+        os.makedirs(os.path.join(d, "sub"))
+        img = os.path.join(d, "pasted-image-20261218-215049-62162BCB.png")
+        for f in (img, os.path.join(d, "other.png"), os.path.join(d, "sub", "pasted-image-x.png"),
+                  os.path.join(t, "pasted-image-top.png")):
+            open(f, "w").close()
+        secret = os.path.join(self.home, "secret")
+        open(secret, "w").close()
+        os.symlink(secret, os.path.join(d, "pasted-image-link.png"))  # a link with the name, pointing elsewhere
+        p = self.proj
+        env = dict(CLAUDE_DIR_GUARD_USER_TMP=t)
+        run = lambda tool, ti: self.run_guard(tool, ti, p, env=env)[0]
+        for tool, ti in [("Read", {"file_path": img}),
+                         ("Read", {"file_path": f"{d}/pasted-image-a.jpg"}),
+                         ("Bash", {"command": f'cd "$TMPDIR" && sips -s format bmp "{img}" --out shot.bmp'}),
+                         ("Bash", {"command": f"cp {img} {p}/shot.png"}),
+                         ("Bash", {"command": f"sudo cat {img}"})]:  # a read; risk-guard asks for sudo
+            with self.subTest(allowed=ti):
+                self.assertEqual(run(tool, ti), "allow")
+        for tool, ti in [("Write", {"file_path": img}),
+                         ("Edit", {"file_path": img}),
+                         ("Bash", {"command": f"rm {img}"}),
+                         ("Bash", {"command": f"mv {img} {p}/"}),
+                         ("Bash", {"command": f"echo x > {img}"}),
+                         ("Bash", {"command": f"sed -i '' s/a/b/ {img}"}),
+                         ("Bash", {"command": f"cp {p}/a {img}"}),
+                         ("Bash", {"command": f"env X=1 tee {img}"}),
+                         ("Bash", {"command": f"cat {img} > {img}"}),
+                         ("Bash", {"command": f"touch {d}/pasted-image-new.png"}),
+                         ("Bash", {"command": f"ln -s {p}/a {d}/pasted-image-k.png"}),
+                         ("Read", {"file_path": f"{d}/PASTED-IMAGE-x.PNG"}),
+                         ("Read", {"file_path": t}),
+                         ("Read", {"file_path": f"{d}/other.png"}),
+                         ("Read", {"file_path": f"{d}/pasted-image-x.sh"}),
+                         ("Read", {"file_path": f"{d}/sub/pasted-image-x.png"}),
+                         ("Read", {"file_path": f"{t}/pasted-image-top.png"}),
+                         ("Read", {"file_path": f"{d}/pasted-image-link.png"}),
+                         ("Read", {"file_path": f"{d}/../../{os.path.basename(t)}/pasted-image-top.png"}),
+                         ("Grep", {"pattern": "x", "path": d}),
+                         ("Bash", {"command": f"ls {d}"}),
+                         ("Bash", {"command": f"cat {d}/*"})]:
+            with self.subTest(denied=ti):
+                self.assertEqual(run(tool, ti), "deny")
+        # a session can't run there, and without the override (Linux, or no user temp dir) nothing new passes
+        self.assertEqual(self.run_guard("Read", {"file_path": img}, d, env=env)[0], "deny")
+        if sys.platform != "darwin":
+            self.assertEqual(self.run_guard("Read", {"file_path": img}, p)[0], "deny")
 
     def test_live_config_asks(self):
         p = self.proj

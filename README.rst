@@ -333,6 +333,8 @@ Approved folders
 
 * never above ``$HOME``, except approved external drives (``/Volumes/<drive>``, ``/media``, ``/run/media``, ``/mnt``)
   and ``/Applications/Xcode.app``, which can only be approved for reading
+* images pasted into a prompt (``pasted-image-*.png`` one folder below macOS's per-user temp dir,
+  ``getconf DARWIN_USER_TEMP_DIR``) may always be read, never written; nothing else in that temp dir is allowed
 * iCloud Drive (``~/Library/Mobile Documents``) and ``~/Library/CloudStorage`` (OneDrive, Google Drive, Dropbox)
   are always blocked; if iCloud "Desktop & Documents" sync is on, don't approve ``~/Desktop`` / ``~/Documents``
 * exclusions win over approvals; symlinks and ``..`` are resolved, so they can't escape

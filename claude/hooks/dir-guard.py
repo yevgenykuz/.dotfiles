@@ -17,6 +17,8 @@ Rules:
     Google Drive, Dropbox, ...) are always excluded.
   * Built-in allowances that Claude Code itself needs: its per-user temp dir (/tmp/claude-<uid>) and this
     session's project folder under ~/.claude/projects (transcripts, tool output, memory).
+  * Images pasted into a prompt may be read, never written: Claude Code saves them in macOS's per-user temp dir as
+    <DARWIN_USER_TEMP_DIR>/<one folder>/pasted-image-*.png (or .jpg/.jpeg/.gif/.webp). Nothing else there is allowed.
   * The guard, its list, and Claude's user settings are never written (reading them follows the approved-folder
     rules, so comparing the live hooks with the repo works). Claude may run the read-only
     `claude-approve check|list`; `claude-approve add|exclude|remove` in a Bash command is always denied.
@@ -57,6 +59,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 HOME = os.path.realpath(os.path.expanduser("~"))
@@ -70,6 +73,8 @@ PROTECTED = [os.path.realpath(LIST), os.path.join(HOME, ".claude", "hooks"),
              os.path.join(HOME, ".claude", "settings.json"), os.path.join(HOME, ".claude", "settings.machine.json")]
 CLAUDE_TMP = [os.path.realpath(f"/tmp/claude-{os.getuid()}")]
 PROJECTS = os.path.join(HOME, ".claude", "projects")
+# images pasted into a prompt, as Claude Code names them; readable only (see pasted_image)
+PASTED_IMAGE = re.compile(r"pasted-image-[\w-]+\.(png|jpe?g|gif|webp)")
 # Claude's shared knowledge vault: any session writes its notes; its .git/ and .obsidian/ need the user's OK (an "ask")
 BRAIN = os.path.realpath(os.path.expanduser(os.environ.get("CLAUDE_BRAIN_DIR") or "~/projects/brain"))
 BRAIN_ASK = (".git", ".obsidian")  # inside the brain: these hold hooks, git config and plugins, which run code
@@ -107,6 +112,28 @@ def valid_root(p):
         return True
     # external drive: must name a drive below the mount point, and must not resolve back to the system disk
     return any(p.startswith(m + "/") and len(p) > len(m) + 1 for m in EXTERNAL_MOUNTS)
+
+
+def user_tmp():
+    """macOS's per-user temp dir (/var/folders/.../T), where Claude Code saves pasted images; None elsewhere.
+    Asked of the system, not $TMPDIR (the sandbox changes that). CLAUDE_DIR_GUARD_USER_TMP overrides it (tests)."""
+    d = os.environ.get("CLAUDE_DIR_GUARD_USER_TMP")
+    if not d and sys.platform == "darwin":
+        try:
+            d = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
+                               timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            d = None
+    return os.path.realpath(d) if d else None
+
+
+def pasted_image(p):
+    """True for <user temp>/<one folder>/pasted-image-*.<image ext>. p is a realpath: a link with that name that
+    points elsewhere is judged by its target, so it doesn't match."""
+    if not PASTED_IMAGE.fullmatch(os.path.basename(p)):
+        return False
+    t = user_tmp()
+    return bool(t) and os.path.dirname(os.path.dirname(p)) == t
 
 
 def load():
@@ -147,6 +174,8 @@ def verdict(p, rules, extra_ok=(), write=True):
         if under(p, x):
             return f"{p} is in an excluded folder ({x})"
     if any(under(p, a) for a in approved):
+        return None
+    if not write and pasted_image(p):  # read only; checked last, so getconf runs only for a path that would be denied
         return None
     return f"{p} is not in an approved folder"
 
