@@ -45,5 +45,10 @@ Look back over this session and append one entry to `<brain>/retros/YYYY-MM.md` 
 - Don't change CLAUDE.md or other rules here: a rule idea is a suggestion for the user to approve later. Give
   each failure's prevention, whether it is a CLAUDE.md line, a skill or a guard change, in the review below for
   their OK.
+- Check the handoff (the repo's HANDOFF.md, else `<project>/notes/handoff.md`, written at this wrap-up): a new
+  session's start hook shows it only up to 100 lines and 8,000 characters (`wc -lc`). If it is longer, say so
+  plainly with both counts, and ask the user to pick: drop what isn't needed, or keep everything a new session
+  must know in the first 100 lines and end them with a "More details below: <what>" line, so the new session
+  reads further only for those topics. Change the handoff only after they pick.
 - Then run `brain-sync -m "Add retro for <project>" -m "- <one line>"`. Tell the user the entry in one line,
   then the failed-commands review as a numbered list, each with its prevention, marking which need their OK.

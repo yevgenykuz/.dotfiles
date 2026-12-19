@@ -230,8 +230,9 @@ Files
   itself (it runs outside the sandbox), but only when ``install.sh`` and every file under ``claude/`` match what is
   pushed to GitHub's ``main``, so guard and settings changes go live only after a push you approved
 * ``~/.claude/hooks/session-start.py`` - **copied**: a ``SessionStart`` hook that prints a short orientation (repo,
-  branch, ``git status`` capped at 15 lines, last 3 commits, the first 20 lines of ``HANDOFF.md`` or the project's
-  ``notes/handoff.md``); silent outside git repos, never fails the session
+  branch, ``git status`` capped at 15 lines, last 3 commits, and ``HANDOFF.md`` or the project's ``notes/handoff.md``
+  up to 100 lines and 8,000 characters, saying which lines it left out) and shows you one line on which handoff was
+  read; silent outside git repos, never fails the session
 * ``~/.claude/hooks/dir-guard.py`` and ``risk-guard.py`` - **copied**: the folder guard and the risky-command guard
   (editing the repo copies doesn't change the live hooks until you re-run ``--claude-only``)
 * ``~/.config/claude-alerts/notify.sh`` - **symlink**: posts one line to Slack (run by ``Notification`` hooks)

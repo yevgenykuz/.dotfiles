@@ -29,8 +29,8 @@
   they warn about. A failure no note covers goes in the retro, which adds the note and proposes a rule.
 - Never sleep, poll or set timers in a session. Recurring work is a
   scheduled script; Claude handles only failures and decisions.
-- Wrap-up: run /retro, save state (the repo's HANDOFF.md, else
-  <project>/notes/handoff.md), commit, git verify-commit, report the hash.
+- Wrap-up: save state in at most 100 lines (the repo's HANDOFF.md, else <project>/notes/handoff.md), run
+  /retro (it checks the size), commit, git verify-commit, report the hash.
 - Reports: a few lines, result first.
 - Context: when a task is done or context nears the ~400k window (before autocompact), write the handoff and
   say so, so a fresh session can take over. After a handoff at that limit, run `~/.claude/bin/claude-fresh

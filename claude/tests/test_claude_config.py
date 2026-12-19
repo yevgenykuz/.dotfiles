@@ -1099,26 +1099,56 @@ class SessionStart(unittest.TestCase):
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
         return subprocess.run([sys.executable, self.HOOK], input=stdin, capture_output=True, text=True, env=env)
 
-    def test_clean_repo(self):
-        r = self.hook({"cwd": self.repo})
+    def parsed(self, payload):
+        """(context lines, user message) from the hook's JSON."""
+        r = self.hook(payload)
         self.assertEqual(r.returncode, 0)
-        lines = r.stdout.splitlines()
+        out = json.loads(r.stdout)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        return out["hookSpecificOutput"]["additionalContext"].splitlines(), out["systemMessage"]
+
+    def write_handoff(self, lines):
+        with open(os.path.join(self.repo, "HANDOFF.md"), "w") as f:
+            f.write("".join(line + "\n" for line in lines))
+
+    def test_clean_repo(self):
+        lines, message = self.parsed({"cwd": self.repo})
         self.assertEqual(lines[0], "Session start: proj on main")
         self.assertIn("git status: clean", lines)
-        self.assertIn("Commit 3", r.stdout)
-        self.assertIn("Commit 1", r.stdout)
-        self.assertNotIn("Commit 0", r.stdout)
+        self.assertIn("Commit 3", "\n".join(lines))
+        self.assertIn("Commit 1", "\n".join(lines))
+        self.assertNotIn("Commit 0", "\n".join(lines))
+        self.assertTrue(message.startswith("No handoff found ("), message)
+        self.assertIn("HANDOFF.md or ~/.claude/projects/", message)
 
-    def test_status_capped_and_repo_handoff(self):
+    def test_status_capped_and_whole_handoff(self):
         for i in range(20):
             open(os.path.join(self.repo, f"new{i:02}.txt"), "w").close()
-        with open(os.path.join(self.repo, "HANDOFF.md"), "w") as f:
-            f.write("".join(f"line {i}\n" for i in range(30)))
-        r = self.hook({"cwd": os.path.join(self.repo)})
-        self.assertIn("git status (21 changed):", r.stdout)
-        self.assertIn("... 6 more", r.stdout)
-        self.assertIn("line 19", r.stdout)
-        self.assertNotIn("line 20", r.stdout)
+        self.write_handoff([f"line {i}" for i in range(100)])
+        lines, message = self.parsed({"cwd": self.repo})
+        self.assertIn("git status (21 changed):", lines)
+        self.assertIn("... 6 more", lines)
+        self.assertIn(f"Handoff (~/work/proj/HANDOFF.md, all 100 lines):", lines)
+        self.assertEqual(lines[-1], "line 99")
+        self.assertEqual(message, f"Handoff read: ~/work/proj/HANDOFF.md (all 100 lines)")
+
+    def test_handoff_cut_at_100_lines(self):
+        self.write_handoff([f"line {i}" for i in range(130)])
+        lines, message = self.parsed({"cwd": self.repo})
+        self.assertIn("line 99", lines)
+        self.assertNotIn("line 100", lines)
+        self.assertIn(f"Handoff (~/work/proj/HANDOFF.md, lines 1-100 of 130):", lines)
+        self.assertIn(f"Read lines 101-130 of ~/work/proj/HANDOFF.md where the part above points to them.]",
+                      lines[-1])
+        self.assertIn("(lines 1-100 of 130; it is over the limit", message)
+
+    def test_handoff_cut_at_8000_characters(self):
+        self.write_handoff([f"{i:03} " + "x" * 196 for i in range(90)])  # 201 bytes a line with its newline
+        lines, message = self.parsed({"cwd": self.repo})
+        self.assertTrue(any(line.startswith("038 ") for line in lines))
+        self.assertFalse(any(line.startswith("039 ") for line in lines))
+        self.assertIn("lines 1-39 of 90", message)
+        self.assertLess(len("\n".join(lines)), 10000)
 
     def test_notes_handoff_from_nested_transcript(self):
         store = os.path.join(self.home, ".claude", "projects", "-x-proj")
@@ -1127,8 +1157,9 @@ class SessionStart(unittest.TestCase):
         with open(os.path.join(store, "notes", "handoff.md"), "w") as f:
             f.write("# Handoff from notes\n")
         transcript = os.path.join(store, "sess", "remote-control", "t.jsonl")
-        r = self.hook({"cwd": self.repo, "transcript_path": transcript})
-        self.assertIn("# Handoff from notes", r.stdout)
+        lines, message = self.parsed({"cwd": self.repo, "transcript_path": transcript})
+        self.assertIn("# Handoff from notes", lines)
+        self.assertEqual(message, "Handoff read: ~/.claude/projects/-x-proj/notes/handoff.md (all 1 lines)")
 
     def test_silent_and_safe(self):
         outside = os.path.join(self.home, "not-a-repo")
