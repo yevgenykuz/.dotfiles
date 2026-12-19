@@ -473,6 +473,52 @@ class RiskGuard(unittest.TestCase):
                 rg.check(cmd)
                 self.assertLess(time.monotonic() - start, 2.0)
 
+    def test_excluded_commands_run_alone(self):
+        # sandbox.excludedCommands skip the sandbox only as the whole command: anything else is refused with a hint
+        home = fake_home(self)
+        os.makedirs(os.path.join(home, ".claude"))
+        with open(os.path.join(CLAUDE, "settings.base.json")) as f:
+            excluded = json.load(f)["sandbox"]["excludedCommands"]
+        settings = os.path.join(home, ".claude", "settings.json")
+        with open(settings, "w") as f:
+            json.dump({"sandbox": {"excludedCommands": excluded}}, f)
+        self.addCleanup(setattr, rg, "SETTINGS", rg.SETTINGS)
+        rg.SETTINGS = settings
+        for cmd in ("~/.claude/bin/claude-install", 'brain-sync -m "Add x" -m "- y"', "brain-sync",
+                    'git commit -m "Fix a && b | c"', "git commit -F /tmp/claude/msg.txt", "git push origin main",
+                    "git verify-commit HEAD", "gh pr view 3", "xcodebuild -list", "~/.claude/bin/claude-fresh ~/x",
+                    "git status && git log", 'echo "git push now"', "grep brain-sync notes.md", "ls | head",
+                    "cat >> f <<'EOF'\nbrain-sync -m x\nEOF"):
+            with self.subTest(alone=cmd):
+                self.assertIsNone(rg.not_alone(cmd), rg.views(cmd))
+        for cmd in ("~/.claude/bin/claude-install 2>&1 | tail -5", "~/.claude/bin/claude-install > log",
+                    "$HOME/.claude/bin/claude-install", f"{os.path.expanduser('~')}/.claude/bin/claude-install",
+                    "cat >> f <<'EOF'\nx\nEOF\nbrain-sync -m y", "echo x; brain-sync", "brain-sync & wait",
+                    "cd /x && git commit -m y", "git -C /x commit -m y", "git -c user.name=x commit -m y",
+                    "git commit -F - <<EOF\nmsg\nEOF", "git commit -m x 2>/dev/null", "git add . && git commit -m x",
+                    "git push || true", "(git push)", "sudo git push", "env A=1 gh pr list", "GH_TOKEN=x gh api user",
+                    "gh pr list | head", "x=$(gh api user)", "echo `gh api user`", 'bash -c "git push"',
+                    "DEVELOPER_DIR=/x xcodebuild -list", "xcodebuild -list | tail", "time brain-sync -m x",
+                    "/usr/bin/git push", "/opt/homebrew/bin/gh pr list | cat", "if true; then git push; fi",
+                    "command git push | cat", "\\git push | cat", "xargs git push < f", "watch gh pr list"):
+            with self.subTest(refused=cmd):
+                self.assertIsNotNone(rg.not_alone(cmd), rg.views(cmd))
+        # in hook mode it is a deny with the hint; without settings (no list) nothing changes
+        env = dict(os.environ, HOME=home)
+        def hook(cmd, env):
+            r = subprocess.run([sys.executable, RISK_GUARD], capture_output=True, text=True, env=env,
+                               input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}))
+            return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
+        out = hook("brain-sync -m x | cat", env)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("as a Bash call of its own", out["permissionDecisionReason"])
+        start = __import__("time").monotonic()  # runs on every Bash call: fast on long command lines
+        rg.not_alone("git commit -m x; " * 3000)
+        rg.not_alone("ls " * 6000)
+        self.assertLess(__import__("time").monotonic() - start, 2.0)
+        os.remove(settings)
+        self.assertEqual(hook("brain-sync -m x | cat", env), {})
+
     def test_hook_mode(self):
         def run(cmd):
             r = subprocess.run([sys.executable, RISK_GUARD], capture_output=True, text=True,

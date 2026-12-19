@@ -102,7 +102,10 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   builds that may download dependencies (mvn, gradle, go, cargo, dotnet, swift, sbt; offline runs pass), destructive and git-history-losing commands, sudo/system settings, infra changes, GitHub actions, data leaving
   the machine and secret-printing; "deny" (strict command-position match only) for catastrophic ones. It parses the command
   shell-style and ignores quoted text (commit messages, grep patterns, here-docs fed to cat), but checks text that
-  runs (`sh -c`, `eval`, `$(...)`, here-docs fed to a shell). Test a
+  runs (`sh -c`, `eval`, `$(...)`, here-docs fed to a shell). It also denies, with a hint, a
+  command from `sandbox.excludedCommands` (read from `~/.claude/settings.json`) that isn't the whole command (piped,
+  chained, after `cd &&`, a `VAR=`/sudo prefix, `git -C`, a redirect or here-doc, `$(...)`, `bash -c`, another
+  spelling of its path): the sandbox exempts only the whole command, so it would run sandboxed and fail. Test a
   command with `--test '<cmd>'`. Keep both hooks dependency-free Python 3. `settings.base.json` also turns on
   Claude Code's Bash sandbox (a starter setup: writes confined to the project, temp and build caches, a network
   allowlist, localhost binding for Gradle/hugo server, no unsandboxed retries, signing/verify-commit/gh/docker/xcodebuild

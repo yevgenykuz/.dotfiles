@@ -825,6 +825,80 @@ def match(rx, loose, view, unsure):
     return any(rx.match(view, i) for i in cmd_positions(view))
 
 
+# Commands Claude Code runs outside its sandbox (sandbox.excludedCommands in ~/.claude/settings.json). It exempts one
+# only when it is the whole command: in a pipe or chain, after cd &&, behind a VAR= or sudo/env prefix, as git -C, with
+# a redirect or here-doc, or inside $(...) or bash -c, it runs sandboxed and fails (no writes to ~/.claude, no commit
+# signing, gh can't confirm a repo). Such a command is refused with a hint, so it is sent again as a call of its own.
+SETTINGS = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+ALONE_SEPS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}"}
+
+
+def same_path(w):
+    """~/x, $HOME/x and <the home path>/x name the same program."""
+    for pre in ("$HOME/", "${HOME}/", os.path.expanduser("~") + "/"):
+        if w.startswith(pre):
+            return "~/" + w[len(pre):]
+    return w
+
+
+def excluded_commands():
+    """[[word, ...], ...] from the sandbox's excludedCommands patterns ("git commit *" -> ["git", "commit"])."""
+    try:
+        with open(SETTINGS) as f:
+            pats = (json.load(f).get("sandbox") or {}).get("excludedCommands") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for pat in pats:
+        words = pat.split() if isinstance(pat, str) else []
+        if words and words[-1] == "*":
+            words.pop()
+        if words:
+            out.append([same_path(w) for w in words])
+    return out
+
+
+def not_alone(cmd):
+    """The excluded command that cmd runs other than as the whole command (so it would run sandboxed), or None."""
+    pats = excluded_commands()
+    if not pats:
+        return None
+    texts = [t for t in views(cmd) if not isinstance(t, (Code, Raw))]
+    for n, view in enumerate(texts):
+        segs, seg, split = [], [], False
+        for w in view.split():
+            if w in ALONE_SEPS:  # a pipe, chain, background job, subshell or group
+                segs.append(seg)
+                split = True
+                seg = []
+            else:
+                seg.append(w)
+        segs = [x for x in segs + [seg] if x]
+        for seg in segs:
+            k = 0
+            while k < len(seg) and (re.fullmatch(r"\w+=\S*", seg[k]) or seg[k] in SHELL_KEYWORDS
+                                    or re.sub(r".*/", "", seg[k]) in PRIV_RUNNERS):
+                k += 1
+            words, prefixed = seg[k:], k > 0
+            if words[:1] == ["git"]:  # git -C dir commit / git -c k=v push: the pattern starts with git commit
+                j = 1
+                while j < len(words) and words[j].startswith("-"):
+                    j += 2 if words[j] in ("-C", "-c") else 1
+                prefixed |= j > 1
+                words = ["git"] + words[j:]
+            written, words = words, [same_path(w) for w in words]
+            for pat in pats:
+                # /usr/bin/git is git too (the sandbox runs it sandboxed: the pattern says git)
+                name = words[:1] if "/" in pat[0] else [re.sub(r".*/", "", w) for w in words[:1]]
+                if name + words[1:len(pat)] != pat:
+                    continue
+                extra = any(REDIRECT_OP.fullmatch(w) or w.startswith("<<") for w in words)
+                # the exclusion matches text: $HOME/.claude/bin/x is not ~/.claude/bin/x to it
+                if n > 0 or split or len(texts) > 1 or prefixed or extra or written[:len(pat)] != pat:
+                    return " ".join(pat)
+    return None
+
+
 def check(cmd):
     """-> (decision or None, [(category, label)])"""
     hits, decision = [], None
@@ -855,6 +929,11 @@ def describe(hits):
     return "; ".join(f"{c}: {', '.join(ls)}" for c, ls in cats.items())
 
 
+ALONE_HINT = ("risk-guard: `{}` runs outside the sandbox only as a Bash call of its own; here it would run sandboxed "
+              "and fail. Send it alone, spelled as in the setting: no pipe, chain, `cd ... &&`, VAR= or sudo/env prefix, git -C, redirect, "
+              "here-doc, $(...) or bash -c (commit messages: -m or -F <file>; gh output: --jq or --template, not a pipe).")
+
+
 def emit(decision, reason):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -872,6 +951,9 @@ def hook():
         cmd = (data.get("tool_input") or {}).get("command")
         if not isinstance(cmd, str):
             sys.exit(0)
+        alone = not_alone(cmd)
+        if alone:
+            emit("deny", ALONE_HINT.format(alone))
         decision, hits = check(cmd)
         if decision == "deny":
             emit("deny", "risk-guard refused a catastrophic command (" + describe(hits) + "). Claude may not run "
@@ -888,6 +970,10 @@ def hook():
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--test":
+        alone = not_alone(sys.argv[2])
+        if alone:
+            print("DENY: " + ALONE_HINT.format(alone))
+            sys.exit(0)
         decision, hits = check(sys.argv[2])
         print(f"{decision.upper()}: {describe(hits)}" if decision else "pass")
         sys.exit(0 if decision else 1)
