@@ -1676,6 +1676,9 @@ class ClaudeFresh(unittest.TestCase):
             with open(os.path.join(self.bin, tool), "w") as f:
                 f.write(f"#!/bin/sh\n{body}\n")
             os.chmod(os.path.join(self.bin, tool), 0o755)
+        # the Python running these tests, not /usr/bin/python3: on macOS that is an xcrun shim, which fails at
+        # times in Claude's sandbox (it can't write its cache in the system temp dir) and made this test flaky
+        os.symlink(sys.executable, os.path.join(self.bin, "python3"))
 
     def run_fresh(self, *args):
         env = dict(os.environ, HOME=self.home, PATH=self.bin + ":/usr/bin:/bin", CLAUDECODE="1",
@@ -1690,7 +1693,9 @@ class ClaudeFresh(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "tmux.args")))
 
     def test_starts_remote_control_in_tmux(self):
-        notes = os.path.join(self.home, ".claude", "projects", self.repo.replace("/", "-").replace(".", "-"), "notes")
+        # every non-alphanumeric becomes -, like the script (mkdtemp names can hold _, which made this test flaky)
+        notes = os.path.join(self.home, ".claude", "projects", "".join(c if c.isascii() and c.isalnum() else "-"
+                                                                       for c in self.repo), "notes")
         os.makedirs(notes)
         open(os.path.join(notes, "handoff.md"), "w").close()
         r = self.run_fresh(self.repo)
@@ -1716,7 +1721,7 @@ class ClaudeFresh(unittest.TestCase):
         hooks = os.path.join(self.home, ".claude", "hooks")
         os.makedirs(hooks)
         with open(os.path.join(hooks, "dir-guard.py"), "w") as f:
-            f.write("import sys\nsys.exit(0 if sys.argv[1:2] == ['--check'] and 'ok' in sys.argv[2] else 1)\n")
+            f.write("import sys\nsys.exit(1)\n")  # no path test: a random temp name could match it (was flaky)
         open(os.path.join(self.repo, "HANDOFF.md"), "w").close()
         r = self.run_fresh(self.repo)
         self.assertEqual(r.returncode, 1)
