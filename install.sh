@@ -133,6 +133,7 @@ function install_claude_config() {
   install -m 755 "$src/hooks/dir-guard.py" "$dest/hooks/dir-guard.py"
   install -m 755 "$src/hooks/risk-guard.py" "$dest/hooks/risk-guard.py"
   install -m 755 "$src/hooks/session-start.py" "$dest/hooks/session-start.py"
+  install -m 755 "$src/hooks/failure-lookup.py" "$dest/hooks/failure-lookup.py"
   mkdir -p "$dest/bin"   # claude-install: lets Claude re-apply this config, but only what is pushed (see the file)
   install -m 755 "$src/install-verified.py" "$dest/bin/claude-install"
   install -m 755 "$HOME/.dotfiles/scripts/claude-fresh" "$dest/bin/claude-fresh"   # copied, like claude-install

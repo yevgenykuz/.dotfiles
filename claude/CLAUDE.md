@@ -22,6 +22,8 @@
 - Lean code: reuse what the repo and standard library have; make the smallest change that works; no new
   dependency without asking.
 - Keep command output short: quiet test flags, `tail`/`grep` long logs; never dump whole files or logs.
+- When a tool call fails, read the brain notes the failure hook names before retrying, and don't repeat what
+  they warn about. A failure no note covers goes in the retro, which adds the note and proposes a rule.
 - Never sleep, poll or set timers in a session. Recurring work is a
   scheduled script; Claude handles only failures and decisions.
 - Wrap-up: run /retro, save state (the repo's HANDOFF.md, else

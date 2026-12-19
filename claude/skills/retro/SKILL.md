@@ -27,7 +27,23 @@ Look back over this session and append one entry to `<brain>/retros/YYYY-MM.md` 
   a guess (say "cause unknown" if you didn't find it), and one concrete prevention: a command shape, a rule, a
   test or a guard/settings change, and say whether it is a habit for you or a change the user would approve.
   Group repeats of the same failure on one line with a count.
-- The brain rules apply: no secrets, hostnames, or work or customer names.
-- Don't change CLAUDE.md or other rules here: a rule idea is a suggestion for the user to approve later.
+- Teach the brain each failure, so the `failure-lookup` hook (on PostToolUseFailure) points the next session to
+  the fix. If a brain note already covers it, mark the line "(known: <note>)": the session should have read it
+  sooner. If that note has no `errors:` list that matches what you saw, add one. If no note covers it and its
+  cause is known and not a one-off typo, add or extend a note (in `gotchas/` or `tools/`) with an `errors:`
+  list in its frontmatter: one regex per item, single-quoted, matched case-insensitively (`^` and `$` per line)
+  against the failed call's input (the command, for Bash) and its error text. Make it specific to this
+  failure, so it doesn't fire for unrelated ones. Then add its `INDEX.md` line:
+  ```
+  errors:
+    - 'index\.lock.*Operation not permitted'
+  ```
+  The hook only sees calls that ran and failed. A hook or guard denial never reaches it, so its prevention
+  belongs in a rule or the denial's own message.
+- The brain rules apply: no secrets, hostnames, or work or customer names, and no paths or names from the
+  failure in `errors:`.
+- Don't change CLAUDE.md or other rules here: a rule idea is a suggestion for the user to approve later. Give
+  each failure's prevention, whether it is a CLAUDE.md line, a skill or a guard change, in the review below for
+  their OK.
 - Then run `brain-sync -m "Add retro for <project>" -m "- <one line>"`. Tell the user the entry in one line,
   then the failed-commands review as a numbered list, each with its prevention, marking which need their OK.

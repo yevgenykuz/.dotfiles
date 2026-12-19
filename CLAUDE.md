@@ -75,7 +75,9 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
 - **`claude/`** is the shared Claude Code baseline, applied by `install_claude_config`:
   `CLAUDE.md`, `alerts/notify.sh`, `statusline.sh` (the quota + context status line) and each
   `skills/<name>/SKILL.md` (into a real `~/.claude/skills/<name>/` folder: `public-push-review`, `retro`, `my-writing`) are symlinked,
-  `hooks/dir-guard.py`, `hooks/risk-guard.py` and `hooks/session-start.py` (a short orientation on SessionStart) are *copied* (so editing them here doesn't change the live
+  `hooks/dir-guard.py`, `hooks/risk-guard.py`, `hooks/session-start.py` (a short orientation on SessionStart) and
+  `hooks/failure-lookup.py` (on PostToolUseFailure: names the brain notes whose frontmatter `errors:` regexes match
+  the failed call and its error; silent otherwise) are *copied* (so editing them here doesn't change the live
   hooks until `--claude-only` runs), `settings.base.json` is merged into `~/.claude/settings.json` by
   `merge-settings.py` (existing <- base <- `~/.claude/settings.machine.json`; lists unioned, hooks merged by
   matcher, `_`-prefixed keys are merge directives); on macOS it also writes and loads the LaunchAgents for the usage

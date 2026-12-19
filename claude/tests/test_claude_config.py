@@ -450,7 +450,8 @@ class HooksCompile(unittest.TestCase):
         # a SyntaxWarning (an invalid escape like "\ " in a docstring) prints on every hook call, and a future
         # Python makes it an error: then the hook can't start, and dir-guard (fail closed) blocks every tool call
         import warnings
-        for path in (RISK_GUARD, DIR_GUARD, os.path.join(CLAUDE, "hooks", "session-start.py")):
+        for path in (RISK_GUARD, DIR_GUARD, os.path.join(CLAUDE, "hooks", "session-start.py"),
+                     os.path.join(CLAUDE, "hooks", "failure-lookup.py")):
             with self.subTest(path=path), warnings.catch_warnings():
                 warnings.simplefilter("error")
                 compile(read(path), path, "exec")
@@ -1117,6 +1118,76 @@ class SessionStart(unittest.TestCase):
         self.assertEqual(r.stderr, "")
 
 
+class FailureLookup(unittest.TestCase):
+    """claude/hooks/failure-lookup.py against a throwaway brain."""
+    HOOK = os.path.join(CLAUDE, "hooks", "failure-lookup.py")
+
+    def setUp(self):
+        self.brain = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.brain)
+        self.note("gotchas/new-repo.md", "new-repo", "A new repo can't be written in the sandbox",
+                  ["'index\\.lock.*Operation not permitted'"])
+        self.note("tools/xcode.md", "xcode", "xcodebuild needs xcode-select",
+                  ["'^xcode-select: error: tool ''xcodebuild'' requires Xcode'", '"[unclosed"'])
+        self.note("gotchas/plain.md", "plain", "A note without errors", [])
+        self.note("retros/2026-12.md", "retro", "Retros never match", ["'Operation not permitted'"])
+
+    def note(self, rel, name, description, errors):
+        path = os.path.join(self.brain, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        block = ("errors:\n" + "".join(f"  - {e}\n" for e in errors)) if errors else ""
+        with open(path, "w") as f:
+            f.write(f"---\nname: {name}\ndescription: {description}\ntags: [a, b]\n{block}"
+                    f"last_checked: 2026-12-18\n---\n\nBody: Operation not permitted.\n")
+
+    def hook(self, payload, brain=None):
+        env = dict(os.environ, CLAUDE_BRAIN_DIR=brain or self.brain)
+        stdin = payload if isinstance(payload, str) else json.dumps(payload)
+        r = subprocess.run([sys.executable, self.HOOK], input=stdin, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stderr, "")
+        return r.stdout
+
+    def context(self, payload):
+        out = self.hook(payload)
+        self.assertTrue(out, payload)
+        spec = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(spec["hookEventName"], "PostToolUseFailure")
+        return spec["additionalContext"]
+
+    def test_matches_error_text(self):
+        text = self.context({"tool_name": "Bash", "tool_input": {"command": "git add x"},
+                             "error": "Exit code 128\nfatal: Unable to create '/p/.git/index.lock': Operation not permitted"})
+        self.assertIn("read them before retrying", text)
+        self.assertIn(f"new-repo ({self.brain}/gotchas/new-repo.md): A new repo can't be written in the sandbox", text)
+        self.assertNotIn("xcode", text)
+        self.assertNotIn("retro", text)
+
+    def test_quoted_pattern_anchors_at_a_line_and_skips_a_bad_regex(self):
+        text = self.context({"tool_name": "Bash", "tool_input": {"command": "xcodebuild test"},
+                             "error": "Exit code 1\nxcode-select: error: tool 'xcodebuild' requires Xcode, but"})
+        self.assertIn("xcode", text)
+        self.assertEqual(self.hook({"tool_name": "Bash", "tool_input": {"command": "x"},
+                                    "error": "see xcode-select: error: tool 'xcodebuild' requires Xcode"}), "")
+
+    def test_matches_the_command_and_other_tools(self):
+        self.assertIn("new-repo", self.context({"tool_name": "Bash", "error": "Exit code 1",
+                                                "tool_input": {"command": "echo index.lock: Operation not permitted"}}))
+        self.assertIn("new-repo", self.context({"tool_name": "Write", "error": "index.lock: OPERATION NOT PERMITTED",
+                                                "tool_input": {"file_path": "/x", "content": "y"}}))
+
+    def test_silent_cases(self):
+        for payload in ({"tool_name": "Bash", "tool_input": {"command": "grep x y"}, "error": "Exit code 1"},
+                        {"tool_name": "Bash", "tool_input": {"command": "git add x"}, "is_interrupt": True,
+                         "error": "index.lock: Operation not permitted"},
+                        "", "not json", "[1]", {"tool_input": None}):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.hook(payload), "")
+        missing = os.path.join(self.brain, "nope")
+        self.assertEqual(self.hook({"tool_input": {"command": "x"}, "error": "index.lock: Operation not permitted"},
+                                   brain=missing), "")
+
+
 class InstallVerified(unittest.TestCase):
     """claude/install-verified.py (~/.claude/bin/claude-install): installs only when install.sh and claude/ match
     what is pushed. The GitHub call is replaced; everything else runs for real."""
@@ -1381,6 +1452,9 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "retro", "SKILL.md")))
         self.assertTrue(os.path.isfile(os.path.join(home, ".claude", "skills", "my-writing", "SKILL.md")))
         self.assertTrue(os.access(os.path.join(home, ".claude", "hooks", "session-start.py"), os.X_OK))
+        self.assertTrue(os.access(os.path.join(home, ".claude", "hooks", "failure-lookup.py"), os.X_OK))
+        failure = settings["hooks"]["PostToolUseFailure"][0]["hooks"][0]["command"]
+        self.assertEqual(failure, "python3 ~/.claude/hooks/failure-lookup.py")
         self.assertTrue(os.access(os.path.join(home, ".claude", "bin", "claude-install"), os.X_OK))
         self.assertTrue(os.access(os.path.join(home, ".claude", "bin", "claude-fresh"), os.X_OK))
         self.assertIn("~/.claude/bin/claude-fresh *", settings["sandbox"]["excludedCommands"])

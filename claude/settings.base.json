@@ -122,6 +122,9 @@
         "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/risk-guard.py" }]
       }
     ],
+    "PostToolUseFailure": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/failure-lookup.py" }] }
+    ],
     "SessionStart": [
       { "matcher": "startup", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/session-start.py" }] },
       { "matcher": "clear", "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/session-start.py" }] },
