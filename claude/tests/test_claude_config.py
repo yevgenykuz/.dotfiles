@@ -1239,6 +1239,7 @@ class Settings(unittest.TestCase):
         self.assertTrue(sandbox["network"]["allowLocalBinding"])
         self.assertIn("git verify-commit *", sandbox["excludedCommands"])
         self.assertIn("brain-sync *", sandbox["excludedCommands"])
+        self.assertIn("xcodebuild *", sandbox["excludedCommands"])
         self.assertIn("Bash(brain-sync *)", base["permissions"]["allow"])
         self.assertNotIn("allowRead", sandbox["filesystem"])
         self.assertIn("sandbox.filesystem.allowRead", base["_remove"])

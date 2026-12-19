@@ -104,7 +104,7 @@ all against a throwaway `$HOME`). `scripts/test.sh` is a scratch stub, not a tes
   runs (`sh -c`, `eval`, `$(...)`, here-docs fed to a shell). Test a
   command with `--test '<cmd>'`. Keep both hooks dependency-free Python 3. `settings.base.json` also turns on
   Claude Code's Bash sandbox (a starter setup: writes confined to the project, temp and build caches, a network
-  allowlist, localhost binding for Gradle/hugo server, no unsandboxed retries, signing/verify-commit/gh/docker
+  allowlist, localhost binding for Gradle/hugo server, no unsandboxed retries, signing/verify-commit/gh/docker/xcodebuild
   excluded; Java and Go can't download through its proxy, so builds run offline and the user runs downloads); on Linux it needs `bubblewrap` and `socat`,
   which the apt package lists install. It confines writes and network, not reads: dir-guard stays the folder
   boundary.
