@@ -580,6 +580,27 @@ class DirGuard(unittest.TestCase):
             return out["permissionDecision"], out["permissionDecisionReason"]
         return "allow", ""
 
+    def test_shell_keywords_are_not_programs(self):
+        # in `do rm x` the program is rm: once `do` was taken for it, rm's target was checked as a read, and a
+        # program path after it (/usr/bin/python3) as a file outside the approved folders
+        p, o = self.proj, self.other
+        for cmd in ("for i in 1 2; do /usr/bin/python3 -c 'print(1)'; done", "if true; then /bin/ls; fi",
+                    "while false; do /usr/bin/true; done", "! /usr/bin/grep -q x f", f"for f in {o}/*; do cat $f; done",
+                    f"if true; then cp {o}/a {p}/a; fi", "command -v git", "sudo -- ls", f"xargs -n 1 cat < {p}/list",
+                    f"timeout 5 ls {o}", f"nice -n 5 rm {p}/x", "env | grep PATH", f"sudo -u x cat {o}/a"):
+            with self.subTest(allowed=cmd):
+                self.assertEqual(self.run_guard("Bash", {"command": cmd}, p)[0], "allow")
+        for cmd in (f"for i in 1; do rm {o}/x; done", f"if true; then touch {o}/x; fi", f"while x; do mv {o}/a b; done",
+                    f"if x; then :; else rm -rf {o}; fi", f"until x; do tee {o}/x; done", f"! rm {o}/x",
+                    f"{{ rm {o}/x; }}", "for i in 1; do cat /etc/hosts; done", f"case x in a) rm {o}/x;; esac",
+                    f"for f in x; do\nrm {o}/x\ndone", f"elif true; then rm {o}/x; fi", f"if ! rm {o}/x; then :; fi",
+                    f"do  rm {o}/x", f"if [ -f x ]; then rm {o}/x; fi", f"time rm {o}/x", f"sudo rm {o}/x",
+                    f"nice -n 5 rm {o}/x", f"sudo -u x rm {o}/x", f"xargs rm {o}/x",
+                    f"xargs -I {{}} rm {o}/{{}}", f"timeout 5 rm {o}/x", f"timeout -s KILL 5 rm {o}/x",
+                    f"sudo -- rm {o}/x", f"env -u X rm {o}/x", f"time -p rm {o}/x", "sudo -u x cat /etc/hosts"):
+            with self.subTest(denied=cmd):
+                self.assertEqual(self.run_guard("Bash", {"command": cmd}, p)[0], "deny")
+
     def test_xcode_app_read_only(self):
         # /Applications/Xcode.app is the one folder outside $HOME (and external drives) that can be approved: read-only
         xc = os.path.realpath("/Applications/Xcode.app")

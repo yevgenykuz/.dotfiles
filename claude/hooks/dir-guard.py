@@ -82,7 +82,16 @@ BRAIN_ASK = (".git", ".obsidian")  # inside the brain: these hold hooks, git con
 BRAIN_GIT_OK = {"add", "commit", "push", "pull", "fetch", "rm", "mv", "restore"}
 PATH_KEYS = ("file_path", "path", "notebook_path", "directory", "dir", "cwd", "root")
 SEPARATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", ";;", "\n"}
-PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate"}
+PREFIX_CMDS = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "nice", "caffeinate", "xargs", "timeout",
+               "doas", "stdbuf", "ionice"}
+# their options that take a value as the next word (sudo -u user rm x: the program is rm)
+PREFIX_OPT_VALUE = {"sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "-R", "-T"}, "doas": {"-u", "-C"},
+                    "env": {"-u", "-C", "-S", "-P"}, "nice": {"-n"}, "ionice": {"-c", "-n", "-p"},
+                    "xargs": {"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-J", "-R", "-S"},
+                    "timeout": {"-s", "-k", "--signal", "--kill-after"}, "caffeinate": {"-t", "-w"},
+                    "stdbuf": {"-i", "-o", "-e"}, "exec": {"-a"}}
+# shell keywords a program can follow (`do rm x`: the program is rm, so its target is a write)
+SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
 REDIRECTS = {">", ">>", "<", "&>", ">&", "<<<", "&>>", ">|"}
 # Writes are allowed only in the session's project (CLAUDE_PROJECT_DIR), its current folder, its notes and temp dir
 WRITE_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
@@ -338,7 +347,7 @@ def is_assignment(tok):
 def segment_paths(seg, cur, env=None):
     """Paths of one simple command: ([(path, is_write)], working dir after it). env: variables set so far."""
     env = {} if env is None else env
-    found, words, name, redirect = [], [], None, None
+    found, words, name, redirect, prefix, value = [], [], None, None, None, False
     for tok in seg:  # collect redirect targets, skip VAR=value and prefix commands, find the program
         tok = expand_vars(tok, env)
         if is_assignment(tok) and (name is None or name in ("export", "local", "readonly", "declare")):
@@ -353,7 +362,16 @@ def segment_paths(seg, cur, env=None):
         elif name is None:
             if is_assignment(tok):
                 continue  # VAR=value prefix, command still to come
-            if tok not in PREFIX_CMDS:
+            if prefix and (tok.startswith("-") or value):  # a prefix command's option (sudo -u x, nice -n 5)
+                value = not value and tok in PREFIX_OPT_VALUE.get(prefix, ())
+                if tok.startswith(("/", "~")):
+                    found.append((real(tok, cur), False))  # an option's path (env -C dir) is still a read
+                continue
+            if prefix in ("timeout", "nice") and re.fullmatch(r"[\d.]+[smhd]?", tok):
+                continue  # timeout's duration
+            if os.path.basename(tok) in PREFIX_CMDS:
+                prefix = os.path.basename(tok)
+            elif tok not in SHELL_KEYWORDS:
                 name = os.path.basename(tok)  # the program itself is not checked
         else:
             words.append(tok)
