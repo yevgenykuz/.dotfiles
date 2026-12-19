@@ -118,9 +118,11 @@
   weren't there.
 
 ## Sandbox
-- Bash is sandboxed. `git commit/push/tag/verify-commit`, `gh` and `docker` skip it only as a whole command:
-  no `cd`, `git -C`, `&&`, pipes or here-docs (commit messages: `-m` or `-F <file>`). Builds run offline; ask
-  me to run downloads with `!`. If the sandbox blocks something, tell me what and why; don't work around it.
+- Bash is sandboxed. `git commit/push/tag/verify-commit`, `gh`, `docker`, `xcodebuild`, `brain-sync`,
+  `~/.claude/bin/claude-install` and `~/.claude/bin/claude-fresh` skip it only as a whole command: no `cd`,
+  `git -C`, `&&`, pipes, redirects, `VAR=` prefixes or here-docs (commit messages: `-m` or `-F <file>`). Don't
+  pipe their output: read it as is (`xcodebuild -quiet` is short) or use the tool's own filter (`gh --jq`).
+  Builds run offline; ask me to run downloads with `!`. If the sandbox blocks something, tell me what and why; don't work around it.
 
 @~/.claude/machine.md
 @~/projects/brain/INDEX.md
